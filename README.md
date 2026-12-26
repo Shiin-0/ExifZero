@@ -23,7 +23,7 @@ Fotoğraflardaki EXIF ve GPS konum bilgilerini görüntüleyen, orijinal dosyaya
 
 ## İndirme ve Kullanım
 
-[GitHub Releases](https://github.com/Shiin-0/Rust1/releases) sayfasından platformunuza uygun dosyayı indirip doğrudan kullanabilirsiniz:
+[GitHub Releases](https://github.com/Shiin-0/ExifZero/releases) sayfasından platformunuza uygun dosyayı indirip doğrudan kullanabilirsiniz:
 
 - **Windows:** `exif-cleaner-windows-x86_64.exe`
 - **Linux:** `exif-cleaner-linux-x86_64`
