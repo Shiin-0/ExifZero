@@ -103,7 +103,7 @@ private fun EmptyContent(onPickPhoto: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Text(
-            text = "EXIF Cleaner",
+            text = "ExifZero",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
