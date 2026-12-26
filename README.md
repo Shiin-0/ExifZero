@@ -23,10 +23,11 @@ Fotoğraflardaki EXIF ve GPS konum bilgilerini görüntüleyen, orijinal dosyaya
 
 ## İndirme ve Kullanım
 
-[GitHub Releases](https://github.com/Shiin-0/Rust1/releases) sayfasından işletim sisteminize uygun dosyayı indirip doğrudan çalıştırabilirsiniz:
+[GitHub Releases](https://github.com/Shiin-0/Rust1/releases) sayfasından platformunuza uygun dosyayı indirip doğrudan kullanabilirsiniz:
 
 - **Windows:** `exif-cleaner-windows-x86_64.exe`
 - **Linux:** `exif-cleaner-linux-x86_64`
+- **Android (`arm64-v8a`):** `exif-cleaner-android-arm64-v8a.apk` — APK dosyasını indirip bilinmeyen kaynaklardan kurulum izniyle yükleyebilirsiniz.
 
 Linux'ta çalıştırmadan önce gerekirse çalıştırma izni verin:
 
@@ -35,17 +36,19 @@ chmod +x exif-cleaner-linux-x86_64
 ./exif-cleaner-linux-x86_64
 ```
 
+Android uygulaması Kotlin + Jetpack Compose arayüzü ile aynı Rust EXIF çekirdeğini (`android-bridge/` JNI) kullanır; tüm işlemler cihazda çevrimdışı yapılır.
+
 ## Kaynaktan Derleme
 
 ```bash
-# Release derlemesi
+# Release derlemesi (masaüstü)
 cargo build --release
 
 # Birim testleri
 cargo test
 ```
 
-Release çıktısı Linux'ta `target/release/exif-cleaner`, Windows'ta `target\release\exif-cleaner.exe` konumunda oluşturulur.
+Release çıktısı Linux'ta `target/release/exif-cleaner`, Windows'ta `target\release\exif-cleaner.exe` konumunda oluşturulur. Android APK derlemesi GitHub Actions üzerinden [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml) ile yürütülür.
 
 ## Gizlilik Notu
 
