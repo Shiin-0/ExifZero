@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist camera aperture/shield icon -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,42 L42,42 L46,35 L62,35 L66,42 L74,42 C76.2,42 78,43.8 78,46 L78,70 C78,72.2 76.2,74 74,74 L34,74 C31.8,74 30,72.2 30,70 L30,46 C30,43.8 31.8,42 34,42 Z"
+        android:strokeWidth="4"
+        android:strokeColor="#569CD6"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,48 A10,10 0 1,1 53.99,48 Z"
+        android:strokeWidth="4"
+        android:strokeColor="#E6EDF3" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36,70 L72,40"
+        android:strokeWidth="3.5"
+        android:strokeColor="#F5B942"
+        android:strokeLineCap="round" />
+</vector>
