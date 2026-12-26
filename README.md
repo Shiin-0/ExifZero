@@ -1,6 +1,6 @@
 # <img src="assets/icon.png" alt="ExifZero" width="32" height="32" align="absmiddle" /> ExifZero
 
-Fotoğraflardaki EXIF ve GPS konum bilgilerini görüntüleyen, orijinal dosyaya dokunmadan kayıpsız temizleyen koyu temalı masaüstü uygulaması.
+Fotoğraflardaki EXIF ve GPS konum bilgilerini görüntüleyen, orijinal dosyaya dokunmadan kayıpsız temizleyen koyu temalı hafif bir araç.
 
 ## Özellikler
 
