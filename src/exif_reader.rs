@@ -1,7 +1,7 @@
 //! EXIF ve metadata okuma iş mantığı modülü.
 
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use exif::{Exif, In, Rational, Tag, Value};
@@ -12,6 +12,8 @@ const RAW_WARNING_MESSAGE: &str = "RAW dosyası — salt okunur, metadata temizl
 #[derive(Clone, Debug, Default)]
 pub struct PhotoMetadata {
     pub file_name: String,
+    /// Dosya yolu. Bellek içi (`read_metadata_from_bytes`) veya Android gibi dosya yolu
+    /// bulunmayan ortamlarda boş (`PathBuf::new()`) bırakılır.
     pub file_path: PathBuf,
     pub file_size_bytes: u64,
     pub camera_make: Option<String>,
@@ -28,30 +30,23 @@ pub struct PhotoMetadata {
     pub raw_warning: Option<String>,
 }
 
-pub fn read_metadata(path: &Path) -> Result<PhotoMetadata, String> {
-    let fs_meta = fs::metadata(path)
-        .map_err(|err| format!("Dosya bilgisi okunamadı ({}): {err}", path.display()))?;
-
-    let file =
-        File::open(path).map_err(|err| format!("Dosya açılamadı ({}): {err}", path.display()))?;
-
-    let is_raw = is_raw_extension(path);
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+/// Verilen ham baytlardan dosya sistemine dokunmadan EXIF verilerini okur.
+///
+/// Bellek içi kullanımda `file_path` alanı boş (`PathBuf::new()`) bırakılır.
+pub fn read_metadata_from_bytes(bytes: &[u8], file_name: &str) -> Result<PhotoMetadata, String> {
+    let is_raw = is_raw_extension(Path::new(file_name));
 
     let mut metadata = PhotoMetadata {
-        file_name,
-        file_path: path.to_path_buf(),
-        file_size_bytes: fs_meta.len(),
+        file_name: file_name.to_string(),
+        file_path: PathBuf::new(),
+        file_size_bytes: bytes.len() as u64,
         is_raw,
         raw_warning: is_raw.then(|| RAW_WARNING_MESSAGE.to_string()),
         ..Default::default()
     };
 
-    let mut buf_reader = BufReader::new(file);
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut buf_reader) else {
+    let mut cursor = Cursor::new(bytes);
+    let Ok(exif) = exif::Reader::new().read_from_container(&mut cursor) else {
         return Ok(metadata);
     };
 
@@ -66,6 +61,22 @@ pub fn read_metadata(path: &Path) -> Result<PhotoMetadata, String> {
     metadata.date_taken = read_display_field(&exif, Tag::DateTimeOriginal)
         .or_else(|| read_display_field(&exif, Tag::DateTime));
     metadata.gps_coords = extract_gps_coords(&exif);
+
+    Ok(metadata)
+}
+
+pub fn read_metadata(path: &Path) -> Result<PhotoMetadata, String> {
+    let bytes =
+        fs::read(path).map_err(|err| format!("Dosya okunamadı ({}): {err}", path.display()))?;
+
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut metadata = read_metadata_from_bytes(&bytes, &file_name)?;
+    metadata.file_path = path.to_path_buf();
+    metadata.file_size_bytes = bytes.len() as u64;
 
     Ok(metadata)
 }
@@ -159,6 +170,40 @@ mod tests {
     fn read_metadata_returns_err_for_missing_file() {
         let missing = Path::new("/tmp/exif_cleaner_nonexistent_file_123456.jpg");
         assert!(read_metadata(missing).is_err());
+    }
+
+    #[test]
+    fn read_metadata_from_bytes_handles_invalid_bytes() {
+        let fake_bytes = b"not a valid image with exif data";
+        let result = read_metadata_from_bytes(fake_bytes, "broken.jpg");
+        assert!(result.is_ok());
+
+        if let Ok(meta) = result {
+            assert_eq!(meta.file_name, "broken.jpg");
+            assert!(meta.file_path.as_os_str().is_empty());
+            assert_eq!(meta.file_size_bytes, fake_bytes.len() as u64);
+            assert!(!meta.has_exif);
+            assert!(!meta.is_raw);
+            assert!(meta.raw_warning.is_none());
+        }
+    }
+
+    #[test]
+    fn read_metadata_from_bytes_detects_raw_extension() {
+        let raw = read_metadata_from_bytes(b"fake raw", "IMG_001.CR2");
+        assert!(raw.is_ok());
+        if let Ok(meta) = raw {
+            assert!(meta.is_raw);
+            assert!(meta.raw_warning.is_some());
+            assert!(!meta.has_exif);
+        }
+
+        let jpg = read_metadata_from_bytes(b"fake jpg", "photo.jpg");
+        assert!(jpg.is_ok());
+        if let Ok(meta) = jpg {
+            assert!(!meta.is_raw);
+            assert!(meta.raw_warning.is_none());
+        }
     }
 
     #[test]

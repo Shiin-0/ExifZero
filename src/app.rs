@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Stroke, StrokeKind};
 
-use crate::exif_reader::{self, PhotoMetadata};
-use crate::exif_stripper;
+use exif_cleaner::exif_reader::{self, PhotoMetadata};
+use exif_cleaner::exif_stripper;
 
 const SUPPORTED_PICKER_EXTENSIONS: [&str; 13] = [
     "jpg", "jpeg", "png", "webp", "tif", "tiff", "cr2", "nef", "arw", "dng", "orf", "raf", "rw2",

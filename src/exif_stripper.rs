@@ -8,9 +8,15 @@ use img_parts::jpeg::{Jpeg, markers};
 use img_parts::png::Png;
 use img_parts::webp::WebP;
 
-const STRIPPABLE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const PNG_METADATA_CHUNKS: [[u8; 4]; 4] = [*b"eXIf", *b"tEXt", *b"iTXt", *b"zTXt"];
 const WEBP_METADATA_CHUNKS: [[u8; 4]; 3] = [*b"EXIF", *b"XMP ", *b"XMP\0"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Jpeg,
+    Png,
+    WebP,
+}
 
 #[derive(Clone, Debug)]
 pub struct StripResult {
@@ -19,39 +25,52 @@ pub struct StripResult {
     pub message: String,
 }
 
+/// Dosya adı veya yolundan desteklenen görsel formatını belirler.
+pub fn detect_format_from_name(file_name: &str) -> Option<ImageFormat> {
+    let ext = Path::new(file_name).extension()?.to_str()?;
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "png" => Some(ImageFormat::Png),
+        "webp" => Some(ImageFormat::WebP),
+        _ => None,
+    }
+}
+
 pub fn is_strippable(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| STRIPPABLE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(detect_format_from_name)
+        .is_some()
+}
+
+/// Verilen görsel baytlarından metadata bloklarını bellek içinde kayıpsız temizler.
+///
+/// Başarılı olursa `(temizlenmiş_baytlar, metadata_silindi_mi)` döner.
+pub fn strip_metadata_bytes(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> Result<(Vec<u8>, bool), String> {
+    let owned = bytes.to_vec();
+    match format {
+        ImageFormat::Jpeg => strip_jpeg(owned),
+        ImageFormat::Png => strip_png(owned),
+        ImageFormat::WebP => strip_webp(owned),
+    }
 }
 
 pub fn strip_metadata(input_path: &Path) -> Result<StripResult, String> {
-    if !is_strippable(input_path) {
-        return Err(
-            "RAW veya desteklenmeyen formatlarda kayıpsız temizleme desteklenmiyor.".to_string(),
-        );
-    }
+    let format = input_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(detect_format_from_name)
+        .ok_or_else(|| {
+            "RAW veya desteklenmeyen formatlarda kayıpsız temizleme desteklenmiyor.".to_string()
+        })?;
 
     let raw_bytes = fs::read(input_path)
         .map_err(|err| format!("Dosya okunamadı ({}): {err}", input_path.display()))?;
 
-    let ext = input_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let (cleaned_bytes, removed_metadata) = match ext.as_str() {
-        "jpg" | "jpeg" => strip_jpeg(raw_bytes)?,
-        "png" => strip_png(raw_bytes)?,
-        "webp" => strip_webp(raw_bytes)?,
-        _ => {
-            return Err(
-                "RAW veya desteklenmeyen formatlarda kayıpsız temizleme desteklenmiyor.".to_string(),
-            );
-        }
-    };
+    let (cleaned_bytes, removed_metadata) = strip_metadata_bytes(&raw_bytes, format)?;
 
     let output_path = build_clean_output_path(input_path);
     fs::write(&output_path, cleaned_bytes).map_err(|err| {
@@ -182,6 +201,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("exif_cleaner_{label}_{nanos}"));
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn detect_format_from_name_parses_supported_and_unsupported() {
+        assert_eq!(detect_format_from_name("a.jpg"), Some(ImageFormat::Jpeg));
+        assert_eq!(detect_format_from_name("a.JPEG"), Some(ImageFormat::Jpeg));
+        assert_eq!(
+            detect_format_from_name("dir/sub/photo.png"),
+            Some(ImageFormat::Png)
+        );
+        assert_eq!(detect_format_from_name("a.WEBP"), Some(ImageFormat::WebP));
+
+        assert_eq!(detect_format_from_name("a.cr2"), None);
+        assert_eq!(detect_format_from_name("a.tiff"), None);
+        assert_eq!(detect_format_from_name("noext"), None);
+        assert_eq!(detect_format_from_name("jpg"), None);
+    }
+
+    #[test]
+    fn strip_metadata_bytes_returns_err_on_invalid_bytes() {
+        let garbage = b"not an image";
+        assert!(strip_metadata_bytes(garbage, ImageFormat::Jpeg).is_err());
+        assert!(strip_metadata_bytes(garbage, ImageFormat::Png).is_err());
+        assert!(strip_metadata_bytes(garbage, ImageFormat::WebP).is_err());
     }
 
     #[test]

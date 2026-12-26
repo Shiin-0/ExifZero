@@ -1,8 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod exif_reader;
-mod exif_stripper;
 
 use eframe::egui;
 
