@@ -1,0 +1,5 @@
+/target
+*.exe
+*_clean.*
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+[package]
+name = "exif-cleaner"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.1"
+img-parts = "0.4.2"
+kamadak-exif = "0.6.2"
+rfd = "0.18.0"
