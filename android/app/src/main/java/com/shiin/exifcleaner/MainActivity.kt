@@ -12,13 +12,18 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import com.shiin.exifcleaner.ui.ExifCleanerTheme
 import com.shiin.exifcleaner.ui.MainScreen
+import com.shiin.exifcleaner.ui.SaveStatus
 import com.shiin.exifcleaner.ui.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private var uiState by mutableStateOf<UiState>(UiState.Empty)
+    private var currentBytes: ByteArray? = null
+    private var currentFileName: String? = null
+    private var pendingSuggestedName: String? = null
 
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -26,6 +31,24 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             loadPhotoMetadata(uri)
         }
+    }
+
+    private val createJpegLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("image/jpeg"),
+    ) { uri ->
+        handleSaveDestination(uri)
+    }
+
+    private val createPngLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri ->
+        handleSaveDestination(uri)
+    }
+
+    private val createWebpLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("image/webp"),
+    ) { uri ->
+        handleSaveDestination(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     uiState = uiState,
                     onPickPhoto = { launchPhotoPicker() },
+                    onCleanAndSave = { launchSaveDocument() },
                 )
             }
         }
@@ -50,25 +74,123 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun launchSaveDocument() {
+        val loaded = uiState as? UiState.Loaded ?: return
+        if (!loaded.canStrip || loaded.saveStatus is SaveStatus.Saving) return
+
+        val fileName = loaded.metadata.fileName
+        val suggestedName = buildCleanFileName(fileName)
+        pendingSuggestedName = suggestedName
+
+        when (fileExtension(fileName)) {
+            "jpg", "jpeg" -> createJpegLauncher.launch(suggestedName)
+            "png" -> createPngLauncher.launch(suggestedName)
+            "webp" -> createWebpLauncher.launch(suggestedName)
+        }
+    }
+
     private fun loadPhotoMetadata(uri: Uri) {
+        // Yeni seçimde eski bayt referansını ve önceki kayıt mesajını temizle.
+        currentBytes = null
+        currentFileName = null
+        pendingSuggestedName = null
         uiState = UiState.Loading
+
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
+            val loadedPair = withContext(Dispatchers.IO) {
                 try {
                     val fileName = queryDisplayName(uri) ?: "photo.jpg"
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: return@withContext UiState.Error("Dosya akışı açılamadı.")
+                        ?: return@withContext Pair<UiState, ByteArray?>(
+                            UiState.Error("Dosya akışı açılamadı."),
+                            null,
+                        )
 
                     val json = NativeBridge.readMetadataJson(bytes, fileName)
                     when (val response = NativeBridge.parseMetadataResponse(json)) {
-                        is MetadataResponse.Success -> UiState.Loaded(response.data)
-                        is MetadataResponse.Failure -> UiState.Error(response.error)
+                        is MetadataResponse.Success -> {
+                            val meta = response.data
+                            val canStrip = isStrippableFormat(meta.fileName, meta.isRaw)
+                            val disabledReason = when {
+                                meta.isRaw -> "RAW dosyaları salt okunur olarak görüntülenir."
+                                !canStrip -> "Yalnızca JPG, PNG ve WebP formatları temizlenebilir."
+                                else -> null
+                            }
+                            Pair(
+                                UiState.Loaded(
+                                    metadata = meta,
+                                    canStrip = canStrip,
+                                    stripDisabledReason = disabledReason,
+                                    saveStatus = SaveStatus.Idle,
+                                ),
+                                bytes,
+                            )
+                        }
+                        is MetadataResponse.Failure -> Pair(UiState.Error(response.error), null)
                     }
                 } catch (err: Exception) {
-                    UiState.Error(err.message ?: "Dosya okunurken beklenmeyen bir hata oluştu.")
+                    Pair(
+                        UiState.Error(err.message ?: "Dosya okunurken beklenmeyen bir hata oluştu."),
+                        null,
+                    )
                 }
             }
-            uiState = result
+
+            val nextState = loadedPair.first
+            if (nextState is UiState.Loaded) {
+                currentBytes = loadedPair.second
+                currentFileName = nextState.metadata.fileName
+            }
+            uiState = nextState
+        }
+    }
+
+    private fun handleSaveDestination(saveUri: Uri?) {
+        // Kullanıcı "Farklı Kaydet" penceresini iptal ettiyse hata gösterme.
+        if (saveUri == null) {
+            pendingSuggestedName = null
+            return
+        }
+
+        val currentLoaded = uiState as? UiState.Loaded ?: return
+        val bytes = currentBytes
+        val fileName = currentFileName ?: currentLoaded.metadata.fileName
+        if (bytes == null) {
+            uiState = currentLoaded.copy(
+                saveStatus = SaveStatus.Error("Bellekteki fotoğraf verisi bulunamadı. Lütfen fotoğrafı tekrar seçin."),
+            )
+            return
+        }
+
+        val fallbackName = pendingSuggestedName ?: buildCleanFileName(fileName)
+        pendingSuggestedName = null
+        uiState = currentLoaded.copy(saveStatus = SaveStatus.Saving)
+
+        lifecycleScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                try {
+                    val cleanedBytes = NativeBridge.stripMetadataBytes(bytes, fileName)
+                    val outputStream = contentResolver.openOutputStream(saveUri)
+                        ?: return@withContext SaveStatus.Error("Hedef dosya yazılamadı.")
+                    outputStream.use { stream ->
+                        stream.write(cleanedBytes)
+                        stream.flush()
+                    }
+                    val savedName = queryDisplayName(saveUri) ?: fallbackName
+                    SaveStatus.Success("Temiz kopya kaydedildi: $savedName")
+                } catch (err: IllegalArgumentException) {
+                    SaveStatus.Error(
+                        err.message ?: "Bu dosya formatı için metadata temizleme desteklenmiyor.",
+                    )
+                } catch (err: Exception) {
+                    SaveStatus.Error(
+                        err.message ?: "Temiz kopya kaydedilirken beklenmeyen bir hata oluştu.",
+                    )
+                }
+            }
+
+            val latest = uiState as? UiState.Loaded ?: return@launch
+            uiState = latest.copy(saveStatus = status)
         }
     }
 
@@ -87,5 +209,31 @@ class MainActivity : ComponentActivity() {
                 null
             }
         }
+    }
+
+    private fun fileExtension(fileName: String): String {
+        val dotIndex = fileName.lastIndexOf('.')
+        if (dotIndex <= 0 || dotIndex == fileName.lastIndex) return ""
+        return fileName.substring(dotIndex + 1).lowercase(Locale.ROOT)
+    }
+
+    private fun isStrippableFormat(fileName: String, isRaw: Boolean): Boolean {
+        if (isRaw) return false
+        return fileExtension(fileName) in STRIPPABLE_EXTENSIONS
+    }
+
+    private fun buildCleanFileName(fileName: String): String {
+        val dotIndex = fileName.lastIndexOf('.')
+        return if (dotIndex > 0 && dotIndex < fileName.lastIndex) {
+            val base = fileName.substring(0, dotIndex)
+            val ext = fileName.substring(dotIndex + 1)
+            "${base}_clean.$ext"
+        } else {
+            "${fileName}_clean"
+        }
+    }
+
+    companion object {
+        private val STRIPPABLE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
     }
 }

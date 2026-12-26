@@ -1,5 +1,6 @@
 package com.shiin.exifcleaner.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -16,23 +19,46 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shiin.exifcleaner.GpsCoords
 import com.shiin.exifcleaner.PhotoMetadata
 import java.util.Locale
+
+private val GpsBannerBackground = Color(0xFF382C12)
+private val RawBannerBackground = Color(0xFF2D3038)
+private val SuccessBannerBackground = Color(0xFF173022)
+private val ErrorBannerBackground = Color(0xFF3A1C1C)
+
+sealed class SaveStatus {
+    data object Idle : SaveStatus()
+    data object Saving : SaveStatus()
+    data class Success(val message: String) : SaveStatus()
+    data class Error(val message: String) : SaveStatus()
+}
 
 sealed class UiState {
     data object Empty : UiState()
     data object Loading : UiState()
-    data class Loaded(val metadata: PhotoMetadata) : UiState()
+    data class Loaded(
+        val metadata: PhotoMetadata,
+        val canStrip: Boolean,
+        val stripDisabledReason: String? = null,
+        val saveStatus: SaveStatus = SaveStatus.Idle,
+    ) : UiState()
     data class Error(val message: String) : UiState()
 }
 
@@ -40,6 +66,7 @@ sealed class UiState {
 fun MainScreen(
     uiState: UiState,
     onPickPhoto: () -> Unit,
+    onCleanAndSave: () -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -48,15 +75,16 @@ fun MainScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             contentAlignment = Alignment.Center,
         ) {
             when (uiState) {
                 is UiState.Empty -> EmptyContent(onPickPhoto = onPickPhoto)
                 is UiState.Loading -> LoadingContent()
                 is UiState.Loaded -> LoadedContent(
-                    metadata = uiState.metadata,
+                    state = uiState,
                     onPickPhoto = onPickPhoto,
+                    onCleanAndSave = onCleanAndSave,
                 )
                 is UiState.Error -> ErrorContent(
                     message = uiState.message,
@@ -115,29 +143,63 @@ private fun LoadingContent() {
 
 @Composable
 private fun LoadedContent(
-    metadata: PhotoMetadata,
+    state: UiState.Loaded,
     onPickPhoto: () -> Unit,
+    onCleanAndSave: () -> Unit,
 ) {
+    val metadata = state.metadata
+    val isSaving = state.saveStatus is SaveStatus.Saving
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.Top,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = metadata.fileName,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = formatFileSize(metadata.fileSizeBytes),
-            style = MaterialTheme.typography.bodyMedium,
-            color = ExifMuted,
-        )
-        Spacer(modifier = Modifier.height(16.dp))
+        // Dosya başlık kartı
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = metadata.fileName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatFileSize(metadata.fileSizeBytes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ExifMuted,
+                )
+            }
+        }
 
+        // GPS uyarı kutusu
+        metadata.gpsCoords?.let { coords ->
+            GpsWarningCard(coords = coords)
+        }
+
+        // RAW salt okunur banner
+        if (metadata.isRaw) {
+            WarningBanner(
+                text = "RAW formatı — salt okunur görüntüleme, temizleme desteklenmiyor.",
+                backgroundColor = RawBannerBackground,
+                borderColor = ExifMuted.copy(alpha = 0.5f),
+                textColor = ExifAmber,
+            )
+        }
+
+        // Detaylı EXIF kartı
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
@@ -150,39 +212,90 @@ private fun LoadedContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Temel EXIF Özeti",
+                    text = "EXIF Bilgileri",
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
                 )
 
-                val cameraSummary = listOfNotNull(metadata.cameraMake, metadata.cameraModel)
-                    .joinToString(" ")
-                    .ifBlank { null }
+                if (!metadata.hasExif) {
+                    Text(
+                        text = "Bu dosyada EXIF verisi bulunamadı.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ExifMuted,
+                    )
+                } else {
+                    val cameraValue = listOfNotNull(metadata.cameraMake, metadata.cameraModel)
+                        .joinToString(" ")
+                        .ifBlank { null }
 
-                SummaryRow("EXIF Durumu", if (metadata.hasExif) "Mevcut" else "Bulunamadı")
-                SummaryRow("Dosya Türü", if (metadata.isRaw) "RAW (salt okunur)" else "Standart görsel")
-                cameraSummary?.let { SummaryRow("Kamera", it) }
-                metadata.lensModel?.let { SummaryRow("Lens", it) }
-                metadata.dateTaken?.let { SummaryRow("Tarih", it) }
-                SummaryRow(
-                    "GPS Konumu",
-                    if (metadata.gpsCoords != null) "Mevcut" else "Yok",
-                )
+                    DetailRow(label = "Kamera", value = cameraValue)
+                    DetailRow(label = "Lens", value = metadata.lensModel)
+                    HorizontalDivider(color = ExifSurfaceVariant)
+                    DetailRow(label = "ISO", value = metadata.iso)
+                    DetailRow(label = "Enstantane", value = metadata.shutterSpeed)
+                    DetailRow(label = "Diyafram", value = metadata.aperture)
+                    DetailRow(label = "Odak Uzaklığı", value = metadata.focalLength)
+                    HorizontalDivider(color = ExifSurfaceVariant)
+                    DetailRow(label = "Çekim Tarihi", value = metadata.dateTaken)
+                }
             }
         }
 
-        metadata.rawWarning?.let { warning ->
-            Spacer(modifier = Modifier.height(12.dp))
+        // Kayıt durum mesajları
+        when (val saveStatus = state.saveStatus) {
+            is SaveStatus.Success -> WarningBanner(
+                text = saveStatus.message,
+                backgroundColor = SuccessBannerBackground,
+                borderColor = ExifGreen.copy(alpha = 0.6f),
+                textColor = ExifGreen,
+            )
+            is SaveStatus.Error -> WarningBanner(
+                text = saveStatus.message,
+                backgroundColor = ErrorBannerBackground,
+                borderColor = ExifRed.copy(alpha = 0.6f),
+                textColor = ExifRed,
+            )
+            SaveStatus.Idle, SaveStatus.Saving -> Unit
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        // Temizle ve Kaydet butonu
+        Button(
+            onClick = onCleanAndSave,
+            enabled = state.canStrip && !isSaving,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+        ) {
+            if (isSaving) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(text = "Temizleniyor ve kaydediliyor...")
+            } else {
+                Text(text = "Temizle ve Kaydet")
+            }
+        }
+
+        if (!state.canStrip && state.stripDisabledReason != null) {
             Text(
-                text = warning,
+                text = state.stripDisabledReason,
                 style = MaterialTheme.typography.bodySmall,
-                color = ExifAmber,
+                color = ExifMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
         OutlinedButton(
             onClick = onPickPhoto,
+            enabled = !isSaving,
             shape = RoundedCornerShape(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -192,20 +305,75 @@ private fun LoadedContent(
 }
 
 @Composable
-private fun SummaryRow(label: String, value: String) {
+private fun GpsWarningCard(coords: GpsCoords) {
+    val formattedCoords = String.format(Locale.US, "%.6f, %.6f", coords.lat, coords.lon)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = GpsBannerBackground,
+        border = BorderStroke(1.dp, ExifAmber),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Konum verisi (GPS) içeriyor",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = ExifAmber,
+            )
+            Text(
+                text = formattedCoords,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                color = ExifOnBackground,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WarningBanner(
+    text: String,
+    backgroundColor: Color,
+    borderColor: Color,
+    textColor: Color,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = backgroundColor,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = textColor,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String?) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = ExifMuted,
+            modifier = Modifier.weight(0.42f),
         )
         Text(
-            text = value,
+            text = value?.takeIf { it.isNotBlank() } ?: "—",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.58f),
         )
     }
 }
