@@ -14,6 +14,8 @@ pub mod exif_filter;
 pub mod exif_reader;
 #[path = "../../src/exif_stripper.rs"]
 pub mod exif_stripper;
+#[path = "../../src/image_ops.rs"]
+pub mod image_ops;
 #[path = "../../src/pipeline.rs"]
 pub mod pipeline;
 #[path = "../../src/presets.rs"]
@@ -276,6 +278,104 @@ pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_processImageBytes
                 &mut env,
                 "java/lang/RuntimeException",
                 "Unexpected native panic while processing image",
+            );
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Pure Rust helper that returns `(before_png, after_png)` proxy previews capped at `max_edge_px`.
+pub fn render_preview_with_options(
+    bytes: &[u8],
+    file_name: &str,
+    options_json: &str,
+    max_edge_px: u32,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let format = exif_stripper::detect_format_from_name(file_name)
+        .ok_or_else(|| format!("Önizleme desteklenmeyen format: {file_name}"))?;
+    let options: ProcessOptions = if options_json.trim().is_empty() {
+        ProcessOptions::default()
+    } else {
+        serde_json::from_str(options_json)
+            .map_err(|err| format!("Geçersiz işlem ayarları JSON: {err}"))?
+    };
+
+    let (_, source_exif) = exif_stripper::extract_icc_and_exif(bytes, format);
+    let orientation = source_exif
+        .as_deref()
+        .and_then(exif_filter::read_orientation);
+
+    image_ops::build_preview_proxy_png(bytes, format, orientation, &options.image_ops, max_edge_px)
+}
+
+type JniPreviewResult = Result<(Vec<u8>, Vec<u8>), (&'static str, String)>;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_renderPreviewBytes(
+    mut env: JNIEnv,
+    _class: JClass,
+    bytes: JByteArray,
+    file_name: JString,
+    options_json: JString,
+    max_edge_px: jni::sys::jint,
+    after_out: JObjectArray,
+) -> jbyteArray {
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> JniPreviewResult {
+            let input_bytes = env.convert_byte_array(&bytes).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read byte array: {err}"),
+                )
+            })?;
+            let name: String = env.get_string(&file_name).map(Into::into).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read file name: {err}"),
+                )
+            })?;
+            let opts: String = env.get_string(&options_json).map(Into::into).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read options JSON: {err}"),
+                )
+            })?;
+            let edge = max_edge_px.max(64) as u32;
+
+            render_preview_with_options(&input_bytes, &name, &opts, edge)
+                .map_err(|err| ("java/lang/IllegalArgumentException", err))
+        },
+    ));
+
+    match result {
+        Ok(Ok((before_png, after_png))) => {
+            if let Ok(len) = env.get_array_length(&after_out)
+                && len > 0
+                && let Ok(jafter) = env.byte_array_from_slice(&after_png)
+            {
+                let _ = env.set_object_array_element(&after_out, 0, jafter);
+            }
+            match env.byte_array_from_slice(&before_png) {
+                Ok(array) => array.into_raw(),
+                Err(err) => {
+                    throw_exception(
+                        &mut env,
+                        "java/lang/RuntimeException",
+                        &format!("Failed to allocate preview byte array: {err}"),
+                    );
+                    ptr::null_mut()
+                }
+            }
+        }
+        Ok(Err((exc_class, message))) => {
+            throw_exception(&mut env, exc_class, &message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            throw_exception(
+                &mut env,
+                "java/lang/RuntimeException",
+                "Unexpected native panic while rendering preview",
             );
             ptr::null_mut()
         }

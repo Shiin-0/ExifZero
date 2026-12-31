@@ -1,5 +1,7 @@
 package com.shiin.exifcleaner
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -15,6 +17,8 @@ import com.shiin.exifcleaner.ui.MainScreen
 import com.shiin.exifcleaner.ui.SaveStatus
 import com.shiin.exifcleaner.ui.UiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -24,6 +28,7 @@ class MainActivity : ComponentActivity() {
     private var currentBytes: ByteArray? = null
     private var currentFileName: String? = null
     private var pendingSuggestedName: String? = null
+    private var previewJob: Job? = null
 
     private val openDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -60,6 +65,7 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState,
                     onPickPhoto = { launchPhotoPicker() },
                     onSelectStripMode = { mode -> updateStripMode(mode) },
+                    onUpdateImageOptions = { ops -> updateImageOptions(ops) },
                     onCleanAndSave = { launchSaveDocument(null) },
                     onRetryWithAll = { launchSaveDocument(StripMode.ALL) },
                 )
@@ -74,6 +80,58 @@ class MainActivity : ComponentActivity() {
             selectedStripMode = mode,
             saveStatus = SaveStatus.Idle,
         )
+    }
+
+    private fun updateImageOptions(options: ImageTransformOptions) {
+        val loaded = uiState as? UiState.Loaded ?: return
+        if (loaded.saveStatus is SaveStatus.Saving) return
+        uiState = loaded.copy(
+            imageOptions = options,
+            saveStatus = SaveStatus.Idle,
+        )
+        schedulePreviewRefresh()
+    }
+
+    private fun schedulePreviewRefresh() {
+        previewJob?.cancel()
+        val loaded = uiState as? UiState.Loaded ?: return
+        if (!loaded.canStrip) return
+        val bytes = currentBytes ?: return
+        val fileName = currentFileName ?: loaded.metadata.fileName
+        val optionsJson = NativeBridge.buildOptionsJson(loaded.selectedStripMode, loaded.imageOptions)
+
+        previewJob = lifecycleScope.launch {
+            delay(120L)
+            val pair = withContext(Dispatchers.Default) {
+                try {
+                    val afterOut = arrayOfNulls<ByteArray>(1)
+                    val beforePng = NativeBridge.renderPreviewBytes(
+                        bytes,
+                        fileName,
+                        optionsJson,
+                        960,
+                        afterOut,
+                    )
+                    val afterPng = afterOut[0] ?: beforePng
+                    val beforeBmp = BitmapFactory.decodeByteArray(beforePng, 0, beforePng.size)
+                    val afterBmp = BitmapFactory.decodeByteArray(afterPng, 0, afterPng.size)
+                    if (beforeBmp != null && afterBmp != null) {
+                        Pair<Bitmap, Bitmap>(beforeBmp, afterBmp)
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            val latest = uiState as? UiState.Loaded ?: return@launch
+            if (pair != null) {
+                uiState = latest.copy(
+                    beforePreview = pair.first,
+                    afterPreview = pair.second,
+                )
+            }
+        }
     }
 
     private fun launchPhotoPicker() {
@@ -94,10 +152,11 @@ class MainActivity : ComponentActivity() {
         }
 
         val fileName = loaded.metadata.fileName
-        val suggestedName = buildCleanFileName(fileName)
+        val targetExt = loaded.imageOptions.outputFormat.ext ?: fileExtension(fileName)
+        val suggestedName = buildOutputFileName(fileName, targetExt)
         pendingSuggestedName = suggestedName
 
-        when (fileExtension(fileName)) {
+        when (targetExt) {
             "jpg", "jpeg" -> createJpegLauncher.launch(suggestedName)
             "png" -> createPngLauncher.launch(suggestedName)
             "webp" -> createWebpLauncher.launch(suggestedName)
@@ -105,7 +164,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadPhotoMetadata(uri: Uri) {
-        // Yeni seçimde eski bayt referansını ve önceki kayıt mesajını temizle.
+        previewJob?.cancel()
         currentBytes = null
         currentFileName = null
         pendingSuggestedName = null
@@ -128,7 +187,7 @@ class MainActivity : ComponentActivity() {
                             val canStrip = isStrippableFormat(meta.fileName, meta.isRaw)
                             val disabledReason = when {
                                 meta.isRaw -> "RAW dosyaları salt okunur olarak görüntülenir."
-                                !canStrip -> "Yalnızca JPG, PNG ve WebP formatları temizlenebilir."
+                                !canStrip -> "Yalnızca JPG, PNG ve WebP formatları işlenebilir."
                                 else -> null
                             }
                             Pair(
@@ -157,11 +216,13 @@ class MainActivity : ComponentActivity() {
                 currentFileName = nextState.metadata.fileName
             }
             uiState = nextState
+            if (nextState is UiState.Loaded && nextState.canStrip) {
+                schedulePreviewRefresh()
+            }
         }
     }
 
     private fun handleSaveDestination(saveUri: Uri?) {
-        // Kullanıcı "Farklı Kaydet" penceresini iptal ettiyse hata gösterme.
         if (saveUri == null) {
             pendingSuggestedName = null
             return
@@ -177,12 +238,14 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val fallbackName = pendingSuggestedName ?: buildCleanFileName(fileName)
+        val fallbackName = pendingSuggestedName ?: buildOutputFileName(fileName, null)
         pendingSuggestedName = null
         uiState = currentLoaded.copy(saveStatus = SaveStatus.Saving)
 
-        val stripMode = currentLoaded.selectedStripMode
-        val optionsJson = NativeBridge.buildOptionsJson(stripMode)
+        val optionsJson = NativeBridge.buildOptionsJson(
+            currentLoaded.selectedStripMode,
+            currentLoaded.imageOptions,
+        )
         val reportOut = arrayOfNulls<String>(1)
 
         lifecycleScope.launch {
@@ -202,16 +265,16 @@ class MainActivity : ComponentActivity() {
                         stream.flush()
                     }
                     val savedName = queryDisplayName(saveUri) ?: fallbackName
-                    SaveStatus.Success("Temiz kopya kaydedildi: $savedName", report = report)
+                    SaveStatus.Success("Kaydedildi: $savedName", report = report)
                 } catch (err: IllegalArgumentException) {
-                    val msg = err.message ?: "Bu dosya formatı için metadata temizleme desteklenmiyor."
+                    val msg = err.message ?: "Bu dosya formatı için işlem desteklenmiyor."
                     SaveStatus.Error(
                         message = msg,
                         canFallbackToAll = msg.contains(NativeBridge.XMP_GPS_ERROR_CODE),
                     )
                 } catch (err: Exception) {
                     SaveStatus.Error(
-                        message = err.message ?: "Temiz kopya kaydedilirken beklenmeyen bir hata oluştu.",
+                        message = err.message ?: "Dosya kaydedilirken beklenmeyen bir hata oluştu.",
                     )
                 }
             }
@@ -249,15 +312,15 @@ class MainActivity : ComponentActivity() {
         return fileExtension(fileName) in STRIPPABLE_EXTENSIONS
     }
 
-    private fun buildCleanFileName(fileName: String): String {
+    private fun buildOutputFileName(fileName: String, extOverride: String?): String {
         val dotIndex = fileName.lastIndexOf('.')
-        return if (dotIndex > 0 && dotIndex < fileName.lastIndex) {
-            val base = fileName.substring(0, dotIndex)
-            val ext = fileName.substring(dotIndex + 1)
-            "${base}_clean.$ext"
+        val base = if (dotIndex > 0 && dotIndex < fileName.lastIndex) {
+            fileName.substring(0, dotIndex)
         } else {
-            "${fileName}_clean"
+            fileName
         }
+        val ext = extOverride ?: fileExtension(fileName).ifBlank { null }
+        return if (ext != null) "${base}_clean.$ext" else "${base}_clean"
     }
 
     companion object {

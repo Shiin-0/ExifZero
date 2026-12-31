@@ -4,35 +4,121 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use image::GenericImageView;
+
+use crate::exif_filter;
 use crate::exif_stripper;
-use crate::presets::{ProcessOptions, ProcessReport, XMP_GPS_ERROR_CODE};
+use crate::image_ops;
+use crate::presets::{ProcessOptions, ProcessReport, StripMode, XMP_GPS_ERROR_CODE};
 
 /// Bellek içi görsel baytlarını verilen `ProcessOptions` ile işler.
+///
+/// Görsel dönüşüm/format değişikliği kapalıysa Faz 1 **kayıpsız** yolunu kullanır.
 pub fn process_bytes(
     bytes: &[u8],
     file_name: &str,
     options: &ProcessOptions,
 ) -> Result<(Vec<u8>, ProcessReport), String> {
     let start = Instant::now();
-    let format = exif_stripper::detect_format_from_name(file_name).ok_or_else(|| {
+    let input_format = exif_stripper::detect_format_from_name(file_name).ok_or_else(|| {
         format!("RAW veya desteklenmeyen formatlarda işlem desteklenmiyor: {file_name}")
     })?;
 
     let original_size_bytes = bytes.len() as u64;
-    let (cleaned_bytes, removed_metadata) =
-        exif_stripper::strip_metadata_bytes_with_mode(bytes, format, options.strip_mode)?;
+    let target_format = image_ops::resolve_output_format(input_format, options.image_ops.output_format);
+    let format_changed = target_format != input_format;
 
-    let output_size_bytes = cleaned_bytes.len() as u64;
+    if !options.image_ops.is_active() && !format_changed {
+        let (cleaned_bytes, removed_metadata) =
+            exif_stripper::strip_metadata_bytes_with_mode(bytes, input_format, options.strip_mode)?;
+        let output_size_bytes = cleaned_bytes.len() as u64;
+        let report = build_report(
+            original_size_bytes,
+            output_size_bytes,
+            start.elapsed().as_millis() as u64,
+            removed_metadata,
+            options.strip_mode,
+            false,
+            None,
+            None,
+            true,
+            None,
+        );
+        return Ok((cleaned_bytes, report));
+    }
+
+    // GpsOnly modunda yeniden encode öncesi de XMP/IPTC GPS sızıntı kontrolü yapılır.
+    if options.strip_mode == StripMode::GpsOnly {
+        exif_stripper::ensure_no_xmp_gps(bytes, input_format)?;
+    }
+
+    let (icc_profile, source_exif) = exif_stripper::extract_icc_and_exif(bytes, input_format);
+    let orientation = source_exif
+        .as_deref()
+        .and_then(exif_filter::read_orientation);
+
+    let mut img = image_ops::decode_image(bytes, input_format)?;
+    img = image_ops::apply_orientation(img, orientation);
+    img = image_ops::apply_transforms(img, &options.image_ops.adjustments);
+    img = image_ops::resize_image(img, options.image_ops.resize)?;
+    img = image_ops::apply_adjustments(img, &options.image_ops.adjustments);
+
+    let (out_w, out_h) = img.dimensions();
+    let (encoded_bytes, target_size_missed) = image_ops::encode_image(
+        &img,
+        target_format,
+        options.image_ops.jpeg_quality,
+        options.image_ops.target_size_kb,
+    )?;
+
+    let (filtered_exif, removed_metadata) = match options.strip_mode {
+        StripMode::All => (None, source_exif.is_some()),
+        StripMode::GpsOnly | StripMode::KeepCameraAndDate => match source_exif.as_deref() {
+            Some(raw_exif) => {
+                let (filtered, changed) =
+                    exif_filter::filter_exif_payload(raw_exif, options.strip_mode)
+                        .map_err(|err| format!("EXIF seçici temizlenemedi: {err}"))?;
+                if filtered.is_empty() {
+                    (None, changed)
+                } else {
+                    let normalized = exif_filter::normalize_orientation_to_one(&filtered)
+                        .map_err(|err| format!("EXIF yön bilgisi güncellenemedi: {err}"))?;
+                    (Some(normalized), changed)
+                }
+            }
+            None => (None, false),
+        },
+    };
+
+    let final_bytes = exif_stripper::inject_icc_and_exif(
+        &encoded_bytes,
+        target_format,
+        icc_profile.as_deref(),
+        filtered_exif.as_deref(),
+    )?;
+
+    let warning = target_size_missed.then(|| {
+        format!(
+            "Hedef boyuta ({} KB) ulaşılamadı; en düşük kalitede kaydedildi.",
+            options.image_ops.target_size_kb.unwrap_or(0)
+        )
+    });
+
+    let output_size_bytes = final_bytes.len() as u64;
     let report = build_report(
         original_size_bytes,
         output_size_bytes,
         start.elapsed().as_millis() as u64,
         removed_metadata,
         options.strip_mode,
-        None,
+        target_size_missed,
+        Some(out_w),
+        Some(out_h),
+        false,
+        warning,
     );
 
-    Ok((cleaned_bytes, report))
+    Ok((final_bytes, report))
 }
 
 /// Dosya sistemindeki görseli işleyip yeni kopyayı (orijinale dokunmadan) kaydeder.
@@ -45,6 +131,12 @@ pub fn process_file(
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("Geçersiz dosya adı: {}", input_path.display()))?;
 
+    let input_format = exif_stripper::detect_format_from_name(file_name).ok_or_else(|| {
+        format!("RAW veya desteklenmeyen formatlarda işlem desteklenmiyor: {file_name}")
+    })?;
+    let target_format = image_ops::resolve_output_format(input_format, options.image_ops.output_format);
+    let ext_override = (target_format != input_format).then(|| image_ops::output_extension_for(target_format));
+
     let raw_bytes = fs::read(input_path)
         .map_err(|err| format!("Dosya okunamadı ({}): {err}", input_path.display()))?;
 
@@ -55,15 +147,16 @@ pub fn process_file(
             .map_err(|err| format!("Çıktı klasörü oluşturulamadı ({}): {err}", dir.display()))?;
     }
 
-    let output_path = exif_stripper::build_output_path(
+    let output_path = exif_stripper::build_output_path_with_ext(
         input_path,
         options.output_dir.as_deref(),
         &options.name_template,
+        ext_override,
     );
 
     fs::write(&output_path, cleaned_bytes).map_err(|err| {
         format!(
-            "Temizlenmiş dosya kaydedilemedi ({}): {err}",
+            "İşlenmiş dosya kaydedilemedi ({}): {err}",
             output_path.display()
         )
     })?;
@@ -76,13 +169,18 @@ pub fn is_xmp_gps_error(error_message: &str) -> bool {
     error_message.contains(XMP_GPS_ERROR_CODE)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_report(
     original_size_bytes: u64,
     output_size_bytes: u64,
     duration_ms: u64,
     removed_metadata: bool,
-    strip_mode: crate::presets::StripMode,
-    error_code: Option<String>,
+    strip_mode: StripMode,
+    target_size_missed: bool,
+    output_width: Option<u32>,
+    output_height: Option<u32>,
+    used_lossless_path: bool,
+    warning: Option<String>,
 ) -> ProcessReport {
     let saved_bytes = original_size_bytes as i64 - output_size_bytes as i64;
     let saved_percent = if original_size_bytes == 0 {
@@ -99,18 +197,24 @@ fn build_report(
         duration_ms,
         removed_metadata,
         strip_mode,
-        error_code,
+        error_code: None,
+        target_size_missed,
+        output_width,
+        output_height,
+        used_lossless_path,
+        warning,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets::StripMode;
+    use crate::exif_stripper::ImageFormat;
+    use crate::presets::{ImageTransformOptions, OutputFormat, ResizeMode};
     use img_parts::jpeg::{Jpeg, JpegSegment, markers};
 
     #[test]
-    fn process_bytes_reports_size_savings_and_removed_flag() {
+    fn process_bytes_uses_lossless_path_when_image_ops_inactive() {
         let minimal = vec![
             0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x00, 0xFF,
             0xD9,
@@ -133,6 +237,7 @@ mod tests {
         )
         .expect("process should succeed");
 
+        assert!(report.used_lossless_path);
         assert!(report.removed_metadata);
         assert_eq!(report.original_size_bytes, with_comment.len() as u64);
         assert_eq!(report.output_size_bytes, cleaned.len() as u64);
@@ -140,6 +245,32 @@ mod tests {
         assert!(report.saved_percent > 0.0);
         assert_eq!(report.strip_mode, StripMode::All);
         assert!(report.error_code.is_none());
+    }
+
+    #[test]
+    fn process_bytes_reencodes_and_resizes_when_image_ops_active() {
+        let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 128])
+        }));
+        let (png_bytes, _) =
+            image_ops::encode_image(&img, ImageFormat::Png, 85, None).expect("encode png");
+
+        let opts = ProcessOptions {
+            strip_mode: StripMode::All,
+            image_ops: ImageTransformOptions {
+                output_format: OutputFormat::Jpeg,
+                jpeg_quality: 80,
+                resize: ResizeMode::MaxLongEdge { max_px: 100 },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (out_bytes, report) = process_bytes(&png_bytes, "pic.png", &opts).expect("process");
+        assert!(!report.used_lossless_path);
+        assert_eq!(report.output_width, Some(100));
+        assert_eq!(report.output_height, Some(50));
+        assert!(!out_bytes.is_empty());
     }
 
     #[test]

@@ -8,6 +8,8 @@ name = "exif_cleaner_android"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+fast_image_resize = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 img-parts = "0.4.2"
 jni = "0.21"
 kamadak-exif = "0.6.2"

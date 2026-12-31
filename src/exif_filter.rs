@@ -73,6 +73,64 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// EXIF bloğundan `Orientation` (`0x0112`) etiketini (`1..=8`) okur.
+pub fn read_orientation(exif_bytes: &[u8]) -> Option<u16> {
+    let tiff = if exif_bytes.starts_with(EXIF_HEADER_PREFIX) {
+        &exif_bytes[EXIF_HEADER_PREFIX.len()..]
+    } else {
+        exif_bytes
+    };
+    let (endian, ifd0_offset) = parse_tiff_header(tiff).ok()?;
+    let (ifd0, _) = parse_ifd(tiff, ifd0_offset, endian).ok()?;
+    let entry = ifd0.iter().find(|e| e.tag == TAG_ORIENTATION)?;
+    if entry.field_type != 3 || entry.count < 1 || entry.value_bytes.len() < 2 {
+        return None;
+    }
+    let val = match endian {
+        Endian::Little => u16::from_le_bytes([entry.value_bytes[0], entry.value_bytes[1]]),
+        Endian::Big => u16::from_be_bytes([entry.value_bytes[0], entry.value_bytes[1]]),
+    };
+    (1..=8).contains(&val).then_some(val)
+}
+
+/// EXIF bloğundaki `Orientation` (`0x0112`) etiketini `1` (normal) değerine normalize eder.
+/// Yeniden encode öncesi piksellere orientation uygulandıysa çift dönüşü önler.
+pub fn normalize_orientation_to_one(exif_bytes: &[u8]) -> Result<Vec<u8>, FilterError> {
+    let (has_prefix, tiff) = if exif_bytes.starts_with(EXIF_HEADER_PREFIX) {
+        (true, &exif_bytes[EXIF_HEADER_PREFIX.len()..])
+    } else {
+        (false, exif_bytes)
+    };
+    let (endian, ifd0_offset) = parse_tiff_header(tiff)?;
+    let start = usize::try_from(ifd0_offset)
+        .map_err(|_| FilterError::InvalidExif("IFD offset aralık dışı.".to_string()))?;
+    let count = read_u16(tiff, start, endian)? as usize;
+
+    let mut out = exif_bytes.to_vec();
+    let prefix_len = if has_prefix { EXIF_HEADER_PREFIX.len() } else { 0 };
+    let one_bytes = match endian {
+        Endian::Little => 1u16.to_le_bytes(),
+        Endian::Big => 1u16.to_be_bytes(),
+    };
+
+    for idx in 0..count {
+        let entry_pos = start + 2 + idx * 12;
+        if entry_pos + 12 > tiff.len() {
+            break;
+        }
+        let tag = read_u16(tiff, entry_pos, endian)?;
+        if tag == TAG_ORIENTATION {
+            let val_pos = prefix_len + entry_pos + 8;
+            if val_pos + 2 <= out.len() {
+                out[val_pos..val_pos + 2].copy_from_slice(&one_bytes);
+            }
+            break;
+        }
+    }
+
+    Ok(out)
+}
+
 /// EXIF yükünü (`"Exif\0\0"` önekli veya ham TIFF) seçilen `StripMode`'a göre
 /// yeniden paketleyerek filtreler.
 ///

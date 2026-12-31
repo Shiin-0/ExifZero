@@ -8,6 +8,112 @@ enum class StripMode(val wireValue: String, val label: String) {
     KEEP_CAMERA_AND_DATE("keep_camera_and_date", "Kamera & Tarih"),
 }
 
+enum class OutputFormat(val wireValue: String, val label: String, val mimeType: String?, val ext: String?) {
+    KEEP("keep", "Aynı", null, null),
+    JPEG("jpeg", "JPEG", "image/jpeg", "jpg"),
+    PNG("png", "PNG", "image/png", "png"),
+    WEBP("web_p", "WebP (kayıpsız)", "image/webp", "webp"),
+}
+
+enum class ResizeModeKind(val label: String) {
+    NONE("Yok"),
+    MAX_LONG_EDGE("Uzun Kenar"),
+    PERCENT("Yüzde"),
+}
+
+enum class CropAspect(val wireValue: String, val label: String) {
+    ORIGINAL("original", "Orijinal"),
+    SQUARE_1X1("square1x1", "1:1"),
+    PORTRAIT_4X5("portrait4x5", "4:5"),
+    LANDSCAPE_16X9("landscape16x9", "16:9"),
+    STANDARD_4X3("standard4x3", "4:3"),
+    CLASSIC_3X2("classic3x2", "3:2"),
+}
+
+enum class Rotation(val wireValue: String) {
+    DEG_0("deg0"),
+    DEG_90("deg90"),
+    DEG_180("deg180"),
+    DEG_270("deg270");
+
+    fun rotateLeft(): Rotation = when (this) {
+        DEG_0 -> DEG_270
+        DEG_90 -> DEG_0
+        DEG_180 -> DEG_90
+        DEG_270 -> DEG_180
+    }
+
+    fun rotateRight(): Rotation = when (this) {
+        DEG_0 -> DEG_90
+        DEG_90 -> DEG_180
+        DEG_180 -> DEG_270
+        DEG_270 -> DEG_0
+    }
+}
+
+data class ImageTransformOptions(
+    val outputFormat: OutputFormat = OutputFormat.KEEP,
+    val jpegQuality: Int = 85,
+    val targetSizeKb: Int? = null,
+    val resizeKind: ResizeModeKind = ResizeModeKind.NONE,
+    val maxLongEdgePx: Int = 2048,
+    val resizePercent: Int = 50,
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val sharpen: Float = 0f,
+    val rotation: Rotation = Rotation.DEG_0,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val cropAspect: CropAspect = CropAspect.ORIGINAL,
+) {
+    fun isActive(): Boolean {
+        return outputFormat != OutputFormat.KEEP ||
+            targetSizeKb != null ||
+            resizeKind != ResizeModeKind.NONE ||
+            brightness != 0f ||
+            contrast != 0f ||
+            saturation != 0f ||
+            sharpen != 0f ||
+            rotation != Rotation.DEG_0 ||
+            flipHorizontal ||
+            flipVertical ||
+            cropAspect != CropAspect.ORIGINAL
+    }
+
+    fun toJson(): JSONObject {
+        val resizeObj = JSONObject().apply {
+            when (resizeKind) {
+                ResizeModeKind.NONE -> put("mode", "none")
+                ResizeModeKind.MAX_LONG_EDGE -> {
+                    put("mode", "max_long_edge")
+                    put("max_px", maxLongEdgePx.coerceAtLeast(1))
+                }
+                ResizeModeKind.PERCENT -> {
+                    put("mode", "percent")
+                    put("percent", resizePercent.coerceIn(1, 400).toDouble())
+                }
+            }
+        }
+        val adjObj = JSONObject()
+            .put("brightness", brightness.toDouble())
+            .put("contrast", contrast.toDouble())
+            .put("saturation", saturation.toDouble())
+            .put("sharpen", sharpen.toDouble())
+            .put("rotation", rotation.wireValue)
+            .put("flip_horizontal", flipHorizontal)
+            .put("flip_vertical", flipVertical)
+            .put("crop_aspect", cropAspect.wireValue)
+
+        return JSONObject()
+            .put("output_format", outputFormat.wireValue)
+            .put("jpeg_quality", jpegQuality.coerceIn(15, 100))
+            .put("target_size_kb", targetSizeKb ?: JSONObject.NULL)
+            .put("resize", resizeObj)
+            .put("adjustments", adjObj)
+    }
+}
+
 data class ProcessReport(
     val originalSizeBytes: Long,
     val outputSizeBytes: Long,
@@ -15,6 +121,11 @@ data class ProcessReport(
     val savedPercent: Double,
     val durationMs: Long,
     val removedMetadata: Boolean,
+    val targetSizeMissed: Boolean = false,
+    val outputWidth: Int? = null,
+    val outputHeight: Int? = null,
+    val usedLosslessPath: Boolean = true,
+    val warning: String? = null,
 )
 
 data class GpsCoords(
@@ -62,9 +173,21 @@ object NativeBridge {
         reportOut: Array<String?>,
     ): ByteArray
 
-    fun buildOptionsJson(stripMode: StripMode): String {
+    external fun renderPreviewBytes(
+        bytes: ByteArray,
+        fileName: String,
+        optionsJson: String,
+        maxEdgePx: Int,
+        afterOut: Array<ByteArray?>,
+    ): ByteArray
+
+    fun buildOptionsJson(
+        stripMode: StripMode,
+        imageOps: ImageTransformOptions = ImageTransformOptions(),
+    ): String {
         return JSONObject()
             .put("strip_mode", stripMode.wireValue)
+            .put("image_ops", imageOps.toJson())
             .toString()
     }
 
@@ -81,6 +204,19 @@ object NativeBridge {
                 savedPercent = data.optDouble("saved_percent", 0.0),
                 durationMs = data.optLong("duration_ms", 0L),
                 removedMetadata = data.optBoolean("removed_metadata", false),
+                targetSizeMissed = data.optBoolean("target_size_missed", false),
+                outputWidth = if (data.has("output_width") && !data.isNull("output_width")) {
+                    data.optInt("output_width")
+                } else {
+                    null
+                },
+                outputHeight = if (data.has("output_height") && !data.isNull("output_height")) {
+                    data.optInt("output_height")
+                } else {
+                    null
+                },
+                usedLosslessPath = data.optBoolean("used_lossless_path", true),
+                warning = data.optNullableString("warning"),
             )
         } catch (_: Exception) {
             null

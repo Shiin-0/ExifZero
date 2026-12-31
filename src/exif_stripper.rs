@@ -131,6 +131,16 @@ pub fn build_output_path(
     output_dir: Option<&Path>,
     name_template: &str,
 ) -> PathBuf {
+    build_output_path_with_ext(input, output_dir, name_template, None)
+}
+
+/// Şablon, özel çıktı klasörü ve isteğe bağlı yeni uzantı ile çakışma korumalı yol üretir.
+pub fn build_output_path_with_ext(
+    input: &Path,
+    output_dir: Option<&Path>,
+    name_template: &str,
+    ext_override: Option<&str>,
+) -> PathBuf {
     let parent = output_dir
         .or_else(|| input.parent())
         .unwrap_or_else(|| Path::new(""));
@@ -138,7 +148,9 @@ pub fn build_output_path(
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "image".to_string());
-    let ext = input.extension().map(|e| e.to_string_lossy().into_owned());
+    let ext = ext_override
+        .map(|e| e.to_string())
+        .or_else(|| input.extension().map(|e| e.to_string_lossy().into_owned()));
 
     let trimmed = name_template.trim();
     let effective_template = if trimmed.is_empty() {
@@ -174,6 +186,137 @@ pub fn build_output_path(
             return candidate;
         }
         counter += 1;
+    }
+}
+
+/// Dosyada XMP/IPTC/metin blokları içinde GPS sızıntısı varsa hata döndürür.
+pub fn ensure_no_xmp_gps(bytes: &[u8], format: ImageFormat) -> Result<(), String> {
+    let has_leak = match format {
+        ImageFormat::Jpeg => Jpeg::from_bytes(bytes.to_vec().into())
+            .ok()
+            .is_some_and(|jpeg| {
+                jpeg.segments().iter().any(|seg| {
+                    matches!(seg.marker(), markers::APP1 | markers::APP13)
+                        && !seg.contents().starts_with(b"Exif\0\0")
+                        && exif_filter::has_gps_in_xmp_bytes(seg.contents())
+                })
+            }),
+        ImageFormat::Png => Png::from_bytes(bytes.to_vec().into())
+            .ok()
+            .is_some_and(|png| {
+                png.chunks().iter().any(|chunk| {
+                    PNG_TEXT_CHUNKS.contains(&chunk.kind())
+                        && exif_filter::has_gps_in_xmp_bytes(chunk.contents())
+                })
+            }),
+        ImageFormat::WebP => WebP::from_bytes(bytes.to_vec().into())
+            .ok()
+            .is_some_and(|webp| {
+                webp.chunks().iter().any(|chunk| {
+                    if !WEBP_XMP_CHUNKS.contains(&chunk.id()) {
+                        return false;
+                    }
+                    match chunk.content() {
+                        img_parts::riff::RiffContent::Data(data) => {
+                            exif_filter::has_gps_in_xmp_bytes(data)
+                        }
+                        img_parts::riff::RiffContent::List { .. } => false,
+                    }
+                })
+            }),
+    };
+
+    if has_leak {
+        Err(xmp_gps_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Görsel baytlarından ICC renk profilini ve EXIF bloğunu ayrıştırır.
+pub fn extract_icc_and_exif(
+    bytes: &[u8],
+    format: ImageFormat,
+) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    use img_parts::ImageICC;
+
+    match format {
+        ImageFormat::Jpeg => Jpeg::from_bytes(bytes.to_vec().into())
+            .map(|jpeg| (jpeg.icc_profile().map(|b| b.to_vec()), jpeg.exif().map(|b| b.to_vec())))
+            .unwrap_or((None, None)),
+        ImageFormat::Png => Png::from_bytes(bytes.to_vec().into())
+            .map(|png| {
+                let icc = png.icc_profile().map(|b| b.to_vec());
+                let exif = png.chunk_by_type(*b"eXIf").map(|c| c.contents().to_vec());
+                (icc, exif)
+            })
+            .unwrap_or((None, None)),
+        ImageFormat::WebP => WebP::from_bytes(bytes.to_vec().into())
+            .map(|webp| (webp.icc_profile().map(|b| b.to_vec()), webp.exif().map(|b| b.to_vec())))
+            .unwrap_or((None, None)),
+    }
+}
+
+/// Yeniden encode edilmiş görsel baytlarına ICC renk profili ve filtrelenmiş EXIF bloğunu geri yazar.
+pub fn inject_icc_and_exif(
+    bytes: &[u8],
+    format: ImageFormat,
+    icc: Option<&[u8]>,
+    exif: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    use img_parts::ImageICC;
+
+    if icc.is_none() && exif.is_none() {
+        return Ok(bytes.to_vec());
+    }
+
+    match format {
+        ImageFormat::Jpeg => {
+            let mut jpeg = Jpeg::from_bytes(bytes.to_vec().into())
+                .map_err(|err| format!("JPEG yeniden ayrıştırılamadı: {err}"))?;
+            if let Some(profile) = icc {
+                jpeg.set_icc_profile(Some(profile.to_vec().into()));
+            }
+            if let Some(exif_data) = exif {
+                jpeg.set_exif(Some(exif_data.to_vec().into()));
+            }
+            let mut out = Vec::new();
+            jpeg.encoder()
+                .write_to(&mut out)
+                .map_err(|err| format!("JPEG yeniden yazılamadı: {err}"))?;
+            Ok(out)
+        }
+        ImageFormat::Png => {
+            let mut png = Png::from_bytes(bytes.to_vec().into())
+                .map_err(|err| format!("PNG yeniden ayrıştırılamadı: {err}"))?;
+            if let Some(profile) = icc {
+                png.set_icc_profile(Some(profile.to_vec().into()));
+            }
+            if let Some(exif_data) = exif {
+                png.chunks_mut().retain(|c| c.kind() != *b"eXIf");
+                png.set_exif(Some(exif_data.to_vec().into()));
+            }
+            let mut out = Vec::new();
+            png.encoder()
+                .write_to(&mut out)
+                .map_err(|err| format!("PNG yeniden yazılamadı: {err}"))?;
+            Ok(out)
+        }
+        ImageFormat::WebP => {
+            let mut webp = WebP::from_bytes(bytes.to_vec().into())
+                .map_err(|err| format!("WebP yeniden ayrıştırılamadı: {err}"))?;
+            if let Some(profile) = icc {
+                webp.set_icc_profile(Some(profile.to_vec().into()));
+            }
+            if let Some(exif_data) = exif {
+                webp.set_exif(Some(exif_data.to_vec().into()));
+            }
+            let mut out = Vec::new();
+            webp.encoder()
+                .write_to(&mut out)
+                .map_err(|err| format!("WebP yeniden yazılamadı: {err}"))?;
+            Ok(out)
+        }
     }
 }
 

@@ -8,8 +8,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ExifZero")
-            .with_inner_size([720.0, 560.0])
-            .with_min_inner_size([520.0, 420.0])
+            .with_inner_size([860.0, 660.0])
+            .with_min_inner_size([600.0, 480.0])
             .with_icon(build_window_icon()),
         ..Default::default()
     };
