@@ -831,14 +831,13 @@ private fun AiTabContent(
 
             HorizontalDivider(color = ExifSurfaceVariant)
             Text(
-                text = "Önerilen Hafif Modeller (ONNX)",
+                text = "Gömülü Hafif Modeller (~6.4 MB toplam)",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
-            DetailRow(label = "4x ClearReality V1", value = "~1.7 MB · Upscale")
-            DetailRow(label = "Zero-DCE++", value = "<2 MB · Düşük Işık")
-            DetailRow(label = "RealESR-General x4v3", value = "~4.9 MB · Denoise")
-            DetailRow(label = "4x PurePhoto RealPLKSR", value = "~29.9 MB · HQ")
+            DetailRow(label = "4x ClearReality V1", value = "~1.64 MB · Upscale")
+            DetailRow(label = "Zero-DCE++", value = "~0.10 MB · Düşük Işık")
+            DetailRow(label = "RealESR-General WDN x4v3", value = "~4.64 MB · Denoise")
         }
     }
 }

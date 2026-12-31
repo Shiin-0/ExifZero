@@ -250,20 +250,9 @@ fn resolve_ai_model_path(ai: &crate::presets::AiEnhanceOptions) -> Result<PathBu
         .model_id
         .as_deref()
         .ok_or_else(|| "AI modeli seçilmedi.".to_string())?;
-    let spec = ai_models::default_model_catalog()
-        .into_iter()
-        .find(|m| m.id == model_id)
-        .ok_or_else(|| format!("Bilinmeyen AI modeli: {model_id}"))?;
     let dir = ai_models::models_dir()
-        .ok_or_else(|| "Yerel model önbellek klasörü belirlenemedi.".to_string())?;
-    let candidate = dir.join(&spec.file_name);
-    if !candidate.is_file() {
-        return Err(format!(
-            "'{}' modeli yüklü değil. AI sekmesinden yerel .onnx dosyasını içe aktarın.",
-            spec.name
-        ));
-    }
-    Ok(candidate)
+        .unwrap_or_else(|| std::env::temp_dir().join("exifzero_models"));
+    ai_models::ensure_embedded_model_extracted(model_id, &dir)
 }
 
 /// Bir hata mesajının XMP GPS sızıntı tespiti kaynaklı olup olmadığını kontrol eder.

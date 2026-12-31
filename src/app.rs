@@ -1392,53 +1392,27 @@ impl ExifCleanerApp {
                         ui.separator();
                     }
 
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Hafif Açık Kaynak Modeller (ONNX)")
-                                .size(12.0)
-                                .strong()
-                                .color(ACCENT_COLOR),
-                        );
-                        if ui.small_button("Yerel .onnx İçe Aktar").clicked()
-                            && let Some(src) = rfd::FileDialog::new()
-                                .add_filter("ONNX Model", &["onnx"])
-                                .pick_file()
-                            && let Some(dir) = &models_dir
-                        {
-                            match ai_models::import_local_model(&src, dir, None) {
-                                Ok(dst) => {
-                                    self.settings.image_ops.ai.custom_model_path = Some(dst.clone());
-                                    self.global_message = Some(format!(
-                                        "✓ Model içe aktarıldı: {}",
-                                        dst.display()
-                                    ));
-                                    changed = true;
-                                }
-                                Err(err) => {
-                                    self.global_message = Some(format!("Model hatası: {err}"));
-                                }
-                            }
-                        }
-                    });
-
+                    ui.label(
+                        RichText::new("Gömülü Hafif Modeller (~6.4 MB toplam)")
+                            .size(12.0)
+                            .strong()
+                            .color(ACCENT_COLOR),
+                    );
                     ui.add_space(6.0);
                     for spec in &catalog {
-                        let is_installed = installed
-                            .iter()
-                            .any(|m| m.catalog_id.as_deref() == Some(spec.id.as_str()));
                         let selected = self.settings.image_ops.ai.model_id.as_deref()
                             == Some(spec.id.as_str())
                             && self.settings.image_ops.ai.custom_model_path.is_none();
 
                         ui.horizontal_wrapped(|ui| {
-                            let badge = if is_installed { "●" } else { "○" };
-                            let badge_color = if is_installed { GREEN_COLOR } else { MUTED_COLOR };
+                            let badge = if ai_compiled { "●" } else { "○" };
+                            let badge_color = if ai_compiled { GREEN_COLOR } else { MUTED_COLOR };
                             ui.label(RichText::new(badge).color(badge_color));
                             if ui
                                 .selectable_label(
                                     selected,
                                     format!(
-                                        "{} (~{:.1} MB · {})",
+                                        "{} (~{:.2} MB · {})",
                                         spec.name,
                                         spec.approx_size_mb,
                                         spec.task.label()
@@ -1456,53 +1430,83 @@ impl ExifCleanerApp {
                         });
                     }
 
-                    if !installed.is_empty() {
-                        ui.separator();
-                        ui.label(RichText::new("Kurulu Modeller").size(12.0).color(MUTED_COLOR));
-                        for model in &installed {
-                            ui.horizontal(|ui| {
-                                let is_selected = self
-                                    .settings
-                                    .image_ops
-                                    .ai
-                                    .custom_model_path
-                                    .as_deref()
-                                    == Some(model.path.as_path());
-                                if ui
-                                    .selectable_label(
-                                        is_selected,
-                                        format!(
-                                            "{} ({})",
-                                            model.file_name,
-                                            exif_reader::format_file_size(model.size_bytes)
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    self.settings.image_ops.ai.custom_model_path =
-                                        Some(model.path.clone());
-                                    changed = true;
-                                }
-                                if ui.small_button("Sil").clicked() {
-                                    match ai_models::delete_installed_model(&model.path) {
-                                        Ok(()) => {
-                                            if is_selected {
-                                                self.settings.image_ops.ai.custom_model_path = None;
-                                                changed = true;
-                                            }
-                                            self.global_message = Some(format!(
-                                                "Model silindi: {}",
-                                                model.file_name
-                                            ));
-                                        }
-                                        Err(err) => {
-                                            self.global_message = Some(format!("Hata: {err}"));
-                                        }
+                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new("Özel .onnx (Gelişmiş)")
+                        .default_open(self.settings.image_ops.ai.custom_model_path.is_some())
+                        .show(ui, |ui| {
+                            if ui.small_button("Yerel .onnx İçe Aktar").clicked()
+                                && let Some(src) = rfd::FileDialog::new()
+                                    .add_filter("ONNX Model", &["onnx"])
+                                    .pick_file()
+                                && let Some(dir) = &models_dir
+                            {
+                                match ai_models::import_local_model(&src, dir, None) {
+                                    Ok(dst) => {
+                                        self.settings.image_ops.ai.custom_model_path =
+                                            Some(dst.clone());
+                                        self.global_message = Some(format!(
+                                            "✓ Model içe aktarıldı: {}",
+                                            dst.display()
+                                        ));
+                                        changed = true;
+                                    }
+                                    Err(err) => {
+                                        self.global_message = Some(format!("Model hatası: {err}"));
                                     }
                                 }
-                            });
-                        }
-                    }
+                            }
+
+                            if !installed.is_empty() {
+                                ui.add_space(4.0);
+                                for model in &installed {
+                                    ui.horizontal(|ui| {
+                                        let is_selected = self
+                                            .settings
+                                            .image_ops
+                                            .ai
+                                            .custom_model_path
+                                            .as_deref()
+                                            == Some(model.path.as_path());
+                                        if ui
+                                            .selectable_label(
+                                                is_selected,
+                                                format!(
+                                                    "{} ({})",
+                                                    model.file_name,
+                                                    exif_reader::format_file_size(model.size_bytes)
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.settings.image_ops.ai.custom_model_path =
+                                                Some(model.path.clone());
+                                            changed = true;
+                                        }
+                                        if ui.small_button("Sil").clicked() {
+                                            match ai_models::delete_installed_model(&model.path) {
+                                                Ok(()) => {
+                                                    if is_selected {
+                                                        self.settings
+                                                            .image_ops
+                                                            .ai
+                                                            .custom_model_path = None;
+                                                        changed = true;
+                                                    }
+                                                    self.global_message = Some(format!(
+                                                        "Model silindi: {}",
+                                                        model.file_name
+                                                    ));
+                                                }
+                                                Err(err) => {
+                                                    self.global_message =
+                                                        Some(format!("Hata: {err}"));
+                                                }
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        });
                 });
             });
 

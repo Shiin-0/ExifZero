@@ -69,7 +69,16 @@ pub struct TileRect {
     pub height: u32,
 }
 
-/// Varsayılan hafif açık kaynak ONNX model kataloğu.
+pub const CLEAR_REALITY_SHA256: &str =
+    "bbce9d5a653281cfae07788d620bd4ec45712709bdf6349a06a893159efd97ce";
+pub const REALESR_GENERAL_SHA256: &str =
+    "5073c57599850fe59320473ab5e07a91ac7de3af916ef44d5eef2218c7d0b33a";
+pub const ZERO_DCE_ONNX_SHA256: &str =
+    "5b96462def36968170e361ea5ba1c6c76c9253918f1229801ec745d4d8d5476e";
+pub const ZERO_DCE_DATA_SHA256: &str =
+    "233ae41c3915dd57bfcd782c0cc57402b1fc553d53b44d06612fa60d920a7306";
+
+/// AI Edition içine gömülü 3 düşük boyutlu açık kaynak ONNX modeli (toplam ~6.4 MB).
 pub fn default_model_catalog() -> Vec<AiModelSpec> {
     vec![
         AiModelSpec {
@@ -79,51 +88,102 @@ pub fn default_model_catalog() -> Vec<AiModelSpec> {
                 .to_string(),
             task: AiTask::Upscale,
             scale_factor: 4,
-            approx_size_mb: 1.7,
-            file_name: "4x_clear_reality_v1.onnx".to_string(),
+            approx_size_mb: 1.64,
+            file_name: "4x-ClearRealityV1-fp32-opset17.onnx".to_string(),
             source_url: "https://huggingface.co/huggingworld/onnx-image-models".to_string(),
-            sha256: None,
+            sha256: Some(CLEAR_REALITY_SHA256.to_string()),
             recommended_tile_size: 256,
         },
         AiModelSpec {
             id: "zero_dce_pp".to_string(),
             name: "Zero-DCE++".to_string(),
-            description: "Çok küçük, karanlık fotoğrafları doğal biçimde aydınlatan 1× model."
+            description: "Çok küçük (105 KB), karanlık fotoğrafları doğal biçimde aydınlatan 1× model."
                 .to_string(),
             task: AiTask::LowLight,
             scale_factor: 1,
-            approx_size_mb: 1.5,
-            file_name: "zero_dce_pp.onnx".to_string(),
-            source_url: "https://huggingface.co/AXERA-TECH/LowLightImageEnhancement".to_string(),
-            sha256: None,
+            approx_size_mb: 0.10,
+            file_name: "zero_dce.onnx".to_string(),
+            source_url: "https://huggingface.co/bihanikeshav/selects-onnx".to_string(),
+            sha256: Some(ZERO_DCE_ONNX_SHA256.to_string()),
             recommended_tile_size: 512,
         },
         AiModelSpec {
             id: "realesr_general_x4v3".to_string(),
             name: "RealESR-General WDN x4v3".to_string(),
-            description: "Kompakt, hafif gürültü azaltmalı dengeli 4× fotoğraf büyütme.".to_string(),
+            description: "Kompakt, gürültü azaltmalı dengeli 4× fotoğraf büyütme.".to_string(),
             task: AiTask::Denoise,
             scale_factor: 4,
-            approx_size_mb: 4.9,
-            file_name: "realesr_general_wdn_x4v3.onnx".to_string(),
+            approx_size_mb: 4.64,
+            file_name: "realesr-general-wdn-x4v3.onnx".to_string(),
             source_url: "https://huggingface.co/huggingworld/onnx-image-models".to_string(),
-            sha256: None,
-            recommended_tile_size: 256,
-        },
-        AiModelSpec {
-            id: "purephoto_realplksr_4x".to_string(),
-            name: "4x PurePhoto RealPLKSR".to_string(),
-            description: "Portre ve gerçek fotoğraflar için yüksek kaliteli opsiyonel 4× model."
-                .to_string(),
-            task: AiTask::Upscale,
-            scale_factor: 4,
-            approx_size_mb: 29.9,
-            file_name: "4x_purephoto_realplksr.onnx".to_string(),
-            source_url: "https://huggingface.co/huggingworld/onnx-image-models".to_string(),
-            sha256: None,
+            sha256: Some(REALESR_GENERAL_SHA256.to_string()),
             recommended_tile_size: 256,
         },
     ]
+}
+
+/// AI Edition derlemesinde (`--features ai`) gömülü 3 modelin baytlarını
+/// yerel önbellek dizinine (`target_dir`) çıkarır ve `.onnx` dosya yolunu döndürür.
+#[cfg(feature = "ai")]
+pub fn ensure_embedded_model_extracted(model_id: &str, target_dir: &Path) -> Result<PathBuf, String> {
+    const CLEAR_REALITY_BYTES: &[u8] =
+        include_bytes!("../models/4x-ClearRealityV1-fp32-opset17.onnx");
+    const REALESR_GENERAL_BYTES: &[u8] =
+        include_bytes!("../models/realesr-general-wdn-x4v3.onnx");
+    const ZERO_DCE_ONNX_BYTES: &[u8] = include_bytes!("../models/zero_dce.onnx");
+    const ZERO_DCE_DATA_BYTES: &[u8] = include_bytes!("../models/zero_dce.onnx.data");
+
+    fs::create_dir_all(target_dir).map_err(|err| {
+        format!(
+            "Model önbellek klasörü oluşturulamadı ({}): {err}",
+            target_dir.display()
+        )
+    })?;
+
+    match model_id {
+        "clear_reality_v1_4x" => {
+            write_if_missing_or_wrong_size(
+                &target_dir.join("4x-ClearRealityV1-fp32-opset17.onnx"),
+                CLEAR_REALITY_BYTES,
+            )
+        }
+        "realesr_general_x4v3" => {
+            write_if_missing_or_wrong_size(
+                &target_dir.join("realesr-general-wdn-x4v3.onnx"),
+                REALESR_GENERAL_BYTES,
+            )
+        }
+        "zero_dce_pp" => {
+            write_if_missing_or_wrong_size(
+                &target_dir.join("zero_dce.onnx.data"),
+                ZERO_DCE_DATA_BYTES,
+            )?;
+            write_if_missing_or_wrong_size(&target_dir.join("zero_dce.onnx"), ZERO_DCE_ONNX_BYTES)
+        }
+        _ => Err(format!("Bilinmeyen gömülü AI modeli: {model_id}")),
+    }
+}
+
+#[cfg(feature = "ai")]
+fn write_if_missing_or_wrong_size(path: &Path, data: &[u8]) -> Result<PathBuf, String> {
+    let valid_existing = fs::metadata(path)
+        .map(|m| m.len() == data.len() as u64)
+        .unwrap_or(false);
+    if !valid_existing {
+        fs::write(path, data)
+            .map_err(|err| format!("Gömülü model çıkarılamadı ({}): {err}", path.display()))?;
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Standart derlemede gömülü model bulunmaz.
+#[cfg(not(feature = "ai"))]
+pub fn ensure_embedded_model_extracted(_model_id: &str, _target_dir: &Path) -> Result<PathBuf, String> {
+    Err(
+        "Bu sürüm ultra hafif Standart sürümdür (gömülü AI modeli yok). \
+         AI iyileştirme için AI Edition kullanın."
+            .to_string(),
+    )
 }
 
 /// Platforma uygun yerel model önbellek dizinini döndürür.
@@ -425,13 +485,18 @@ mod tests {
     }
 
     #[test]
-    fn catalog_contains_lightweight_priority_models() {
+    fn catalog_contains_three_embedded_models_with_sha256() {
         let catalog = default_model_catalog();
-        assert_eq!(catalog.len(), 4);
+        assert_eq!(catalog.len(), 3);
         assert_eq!(catalog[0].id, "clear_reality_v1_4x");
         assert!(catalog[0].approx_size_mb < 2.0);
         assert_eq!(catalog[1].id, "zero_dce_pp");
         assert_eq!(catalog[1].scale_factor, 1);
+        assert_eq!(catalog[2].id, "realesr_general_x4v3");
+        for spec in &catalog {
+            let sha = spec.sha256.as_deref().expect("embedded model must have SHA-256");
+            assert_eq!(sha.len(), 64);
+        }
     }
 
     #[test]

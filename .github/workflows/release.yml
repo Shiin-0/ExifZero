@@ -64,6 +64,11 @@ jobs:
             libfontconfig1-dev \
             pkg-config
 
+      - name: Fetch embedded AI models (SHA-256 verified)
+        if: matrix.flavor == 'ai'
+        shell: bash
+        run: bash scripts/fetch_models.sh models
+
       - name: Build release binary
         run: cargo build --release --locked ${{ matrix.cargo_args }}
 

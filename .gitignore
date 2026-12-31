@@ -1,5 +1,6 @@
 /target
 /android-bridge/target
+/models
 *.exe
 *_clean.*
 .DS_Store
