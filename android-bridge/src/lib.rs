@@ -4,16 +4,23 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jbyteArray, jstring};
 use serde::Serialize;
 
+#[path = "../../src/exif_filter.rs"]
+pub mod exif_filter;
 #[path = "../../src/exif_reader.rs"]
 pub mod exif_reader;
 #[path = "../../src/exif_stripper.rs"]
 pub mod exif_stripper;
+#[path = "../../src/pipeline.rs"]
+pub mod pipeline;
+#[path = "../../src/presets.rs"]
+pub mod presets;
 
 use exif_reader::PhotoMetadata;
+use presets::ProcessOptions;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct GpsCoordsDto {
@@ -176,6 +183,99 @@ pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_stripMetadataByte
                 &mut env,
                 "java/lang/RuntimeException",
                 "Unexpected native panic while stripping metadata",
+            );
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Pure Rust helper that processes image bytes using JSON-encoded `ProcessOptions`.
+pub fn process_image_with_options(
+    bytes: &[u8],
+    file_name: &str,
+    options_json: &str,
+) -> Result<(Vec<u8>, String), String> {
+    let options: ProcessOptions = if options_json.trim().is_empty() {
+        ProcessOptions::default()
+    } else {
+        serde_json::from_str(options_json)
+            .map_err(|err| format!("Geçersiz işlem ayarları JSON: {err}"))?
+    };
+
+    let (output_bytes, report) = pipeline::process_bytes(bytes, file_name, &options)?;
+    let report_json = serde_json::to_string(&OkResponse {
+        ok: true,
+        data: report,
+    })
+    .unwrap_or_else(|err| serialize_error(&format!("Report serialization failed: {err}")));
+
+    Ok((output_bytes, report_json))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_processImageBytes(
+    mut env: JNIEnv,
+    _class: JClass,
+    bytes: JByteArray,
+    file_name: JString,
+    options_json: JString,
+    report_out: JObjectArray,
+) -> jbyteArray {
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<(Vec<u8>, String), (&'static str, String)> {
+            let input_bytes = env.convert_byte_array(&bytes).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read byte array: {err}"),
+                )
+            })?;
+            let name: String = env.get_string(&file_name).map(Into::into).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read file name: {err}"),
+                )
+            })?;
+            let opts: String = env.get_string(&options_json).map(Into::into).map_err(|err| {
+                (
+                    "java/lang/IllegalArgumentException",
+                    format!("Failed to read options JSON: {err}"),
+                )
+            })?;
+
+            process_image_with_options(&input_bytes, &name, &opts)
+                .map_err(|err| ("java/lang/IllegalArgumentException", err))
+        },
+    ));
+
+    match result {
+        Ok(Ok((cleaned, report_json))) => {
+            if let Ok(len) = env.get_array_length(&report_out)
+                && len > 0
+                && let Ok(jreport) = env.new_string(&report_json)
+            {
+                let _ = env.set_object_array_element(&report_out, 0, jreport);
+            }
+            match env.byte_array_from_slice(&cleaned) {
+                Ok(array) => array.into_raw(),
+                Err(err) => {
+                    throw_exception(
+                        &mut env,
+                        "java/lang/RuntimeException",
+                        &format!("Failed to allocate output byte array: {err}"),
+                    );
+                    ptr::null_mut()
+                }
+            }
+        }
+        Ok(Err((exc_class, message))) => {
+            throw_exception(&mut env, exc_class, &message);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            throw_exception(
+                &mut env,
+                "java/lang/RuntimeException",
+                "Unexpected native panic while processing image",
             );
             ptr::null_mut()
         }

@@ -2,6 +2,21 @@ package com.shiin.exifcleaner
 
 import org.json.JSONObject
 
+enum class StripMode(val wireValue: String, val label: String) {
+    ALL("all", "Tümünü Sil"),
+    GPS_ONLY("gps_only", "Sadece GPS"),
+    KEEP_CAMERA_AND_DATE("keep_camera_and_date", "Kamera & Tarih"),
+}
+
+data class ProcessReport(
+    val originalSizeBytes: Long,
+    val outputSizeBytes: Long,
+    val savedBytes: Long,
+    val savedPercent: Double,
+    val durationMs: Long,
+    val removedMetadata: Boolean,
+)
+
 data class GpsCoords(
     val lat: Double,
     val lon: Double,
@@ -30,6 +45,8 @@ sealed class MetadataResponse {
 }
 
 object NativeBridge {
+    const val XMP_GPS_ERROR_CODE = "XMP_GPS_DETECTED"
+
     init {
         System.loadLibrary("exif_cleaner_android")
     }
@@ -37,6 +54,38 @@ object NativeBridge {
     external fun readMetadataJson(bytes: ByteArray, fileName: String): String
 
     external fun stripMetadataBytes(bytes: ByteArray, fileName: String): ByteArray
+
+    external fun processImageBytes(
+        bytes: ByteArray,
+        fileName: String,
+        optionsJson: String,
+        reportOut: Array<String?>,
+    ): ByteArray
+
+    fun buildOptionsJson(stripMode: StripMode): String {
+        return JSONObject()
+            .put("strip_mode", stripMode.wireValue)
+            .toString()
+    }
+
+    fun parseProcessReport(json: String?): ProcessReport? {
+        if (json.isNullOrBlank()) return null
+        return try {
+            val root = JSONObject(json)
+            if (!root.optBoolean("ok", false)) return null
+            val data = root.optJSONObject("data") ?: return null
+            ProcessReport(
+                originalSizeBytes = data.optLong("original_size_bytes", 0L),
+                outputSizeBytes = data.optLong("output_size_bytes", 0L),
+                savedBytes = data.optLong("saved_bytes", 0L),
+                savedPercent = data.optDouble("saved_percent", 0.0),
+                durationMs = data.optLong("duration_ms", 0L),
+                removedMetadata = data.optBoolean("removed_metadata", false),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun parseMetadataResponse(json: String): MetadataResponse {
         return try {

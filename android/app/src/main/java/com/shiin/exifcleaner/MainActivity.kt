@@ -59,10 +59,21 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     uiState = uiState,
                     onPickPhoto = { launchPhotoPicker() },
-                    onCleanAndSave = { launchSaveDocument() },
+                    onSelectStripMode = { mode -> updateStripMode(mode) },
+                    onCleanAndSave = { launchSaveDocument(null) },
+                    onRetryWithAll = { launchSaveDocument(StripMode.ALL) },
                 )
             }
         }
+    }
+
+    private fun updateStripMode(mode: StripMode) {
+        val loaded = uiState as? UiState.Loaded ?: return
+        if (loaded.saveStatus is SaveStatus.Saving) return
+        uiState = loaded.copy(
+            selectedStripMode = mode,
+            saveStatus = SaveStatus.Idle,
+        )
     }
 
     private fun launchPhotoPicker() {
@@ -74,9 +85,13 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun launchSaveDocument() {
+    private fun launchSaveDocument(overrideMode: StripMode?) {
         val loaded = uiState as? UiState.Loaded ?: return
         if (!loaded.canStrip || loaded.saveStatus is SaveStatus.Saving) return
+
+        if (overrideMode != null) {
+            uiState = loaded.copy(selectedStripMode = overrideMode)
+        }
 
         val fileName = loaded.metadata.fileName
         val suggestedName = buildCleanFileName(fileName)
@@ -166,10 +181,20 @@ class MainActivity : ComponentActivity() {
         pendingSuggestedName = null
         uiState = currentLoaded.copy(saveStatus = SaveStatus.Saving)
 
+        val stripMode = currentLoaded.selectedStripMode
+        val optionsJson = NativeBridge.buildOptionsJson(stripMode)
+        val reportOut = arrayOfNulls<String>(1)
+
         lifecycleScope.launch {
             val status = withContext(Dispatchers.IO) {
                 try {
-                    val cleanedBytes = NativeBridge.stripMetadataBytes(bytes, fileName)
+                    val cleanedBytes = NativeBridge.processImageBytes(
+                        bytes,
+                        fileName,
+                        optionsJson,
+                        reportOut,
+                    )
+                    val report = NativeBridge.parseProcessReport(reportOut[0])
                     val outputStream = contentResolver.openOutputStream(saveUri)
                         ?: return@withContext SaveStatus.Error("Hedef dosya yazılamadı.")
                     outputStream.use { stream ->
@@ -177,14 +202,16 @@ class MainActivity : ComponentActivity() {
                         stream.flush()
                     }
                     val savedName = queryDisplayName(saveUri) ?: fallbackName
-                    SaveStatus.Success("Temiz kopya kaydedildi: $savedName")
+                    SaveStatus.Success("Temiz kopya kaydedildi: $savedName", report = report)
                 } catch (err: IllegalArgumentException) {
+                    val msg = err.message ?: "Bu dosya formatı için metadata temizleme desteklenmiyor."
                     SaveStatus.Error(
-                        err.message ?: "Bu dosya formatı için metadata temizleme desteklenmiyor.",
+                        message = msg,
+                        canFallbackToAll = msg.contains(NativeBridge.XMP_GPS_ERROR_CODE),
                     )
                 } catch (err: Exception) {
                     SaveStatus.Error(
-                        err.message ?: "Temiz kopya kaydedilirken beklenmeyen bir hata oluştu.",
+                        message = err.message ?: "Temiz kopya kaydedilirken beklenmeyen bir hata oluştu.",
                     )
                 }
             }

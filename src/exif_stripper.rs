@@ -1,4 +1,4 @@
-//! Kayıpsız metadata temizleme iş mantığı modülü.
+//! Kayıpsız ve seçici metadata temizleme iş mantığı modülü.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,13 @@ use img_parts::jpeg::{Jpeg, markers};
 use img_parts::png::Png;
 use img_parts::webp::WebP;
 
+use crate::exif_filter;
+use crate::presets::{DEFAULT_NAME_TEMPLATE, StripMode, XMP_GPS_ERROR_CODE};
+
 const PNG_METADATA_CHUNKS: [[u8; 4]; 4] = [*b"eXIf", *b"tEXt", *b"iTXt", *b"zTXt"];
+const PNG_TEXT_CHUNKS: [[u8; 4]; 3] = [*b"tEXt", *b"iTXt", *b"zTXt"];
 const WEBP_METADATA_CHUNKS: [[u8; 4]; 3] = [*b"EXIF", *b"XMP ", *b"XMP\0"];
+const WEBP_XMP_CHUNKS: [[u8; 4]; 2] = [*b"XMP ", *b"XMP\0"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -43,22 +48,40 @@ pub fn is_strippable(path: &Path) -> bool {
         .is_some()
 }
 
-/// Verilen görsel baytlarından metadata bloklarını bellek içinde kayıpsız temizler.
+/// Verilen görsel baytlarından tüm metadata bloklarını bellek içinde kayıpsız temizler.
 ///
-/// Başarılı olursa `(temizlenmiş_baytlar, metadata_silindi_mi)` döner.
+/// Geriye dönük uyumluluk için `StripMode::All` kullanır.
 pub fn strip_metadata_bytes(
     bytes: &[u8],
     format: ImageFormat,
 ) -> Result<(Vec<u8>, bool), String> {
+    strip_metadata_bytes_with_mode(bytes, format, StripMode::All)
+}
+
+/// Verilen görsel baytlarını seçilen `StripMode`'a göre bellek içinde kayıpsız temizler.
+pub fn strip_metadata_bytes_with_mode(
+    bytes: &[u8],
+    format: ImageFormat,
+    mode: StripMode,
+) -> Result<(Vec<u8>, bool), String> {
     let owned = bytes.to_vec();
     match format {
-        ImageFormat::Jpeg => strip_jpeg(owned),
-        ImageFormat::Png => strip_png(owned),
-        ImageFormat::WebP => strip_webp(owned),
+        ImageFormat::Jpeg => strip_jpeg(owned, mode),
+        ImageFormat::Png => strip_png(owned, mode),
+        ImageFormat::WebP => strip_webp(owned, mode),
     }
 }
 
 pub fn strip_metadata(input_path: &Path) -> Result<StripResult, String> {
+    strip_metadata_with_options(input_path, StripMode::All, None, DEFAULT_NAME_TEMPLATE)
+}
+
+pub fn strip_metadata_with_options(
+    input_path: &Path,
+    mode: StripMode,
+    output_dir: Option<&Path>,
+    name_template: &str,
+) -> Result<StripResult, String> {
     let format = input_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -70,9 +93,15 @@ pub fn strip_metadata(input_path: &Path) -> Result<StripResult, String> {
     let raw_bytes = fs::read(input_path)
         .map_err(|err| format!("Dosya okunamadı ({}): {err}", input_path.display()))?;
 
-    let (cleaned_bytes, removed_metadata) = strip_metadata_bytes(&raw_bytes, format)?;
+    let (cleaned_bytes, removed_metadata) =
+        strip_metadata_bytes_with_mode(&raw_bytes, format, mode)?;
 
-    let output_path = build_clean_output_path(input_path);
+    if let Some(dir) = output_dir {
+        fs::create_dir_all(dir)
+            .map_err(|err| format!("Çıktı klasörü oluşturulamadı ({}): {err}", dir.display()))?;
+    }
+
+    let output_path = build_output_path(input_path, output_dir, name_template);
     fs::write(&output_path, cleaned_bytes).map_err(|err| {
         format!(
             "Temizlenmiş dosya kaydedilemedi ({}): {err}",
@@ -96,30 +125,51 @@ pub fn strip_metadata(input_path: &Path) -> Result<StripResult, String> {
     })
 }
 
-fn build_clean_output_path(input: &Path) -> PathBuf {
-    let parent = input.parent().unwrap_or_else(|| Path::new(""));
+/// Şablona (`{name}`) ve isteğe bağlı özel çıktı klasörüne göre çakışma korumalı yol üretir.
+pub fn build_output_path(
+    input: &Path,
+    output_dir: Option<&Path>,
+    name_template: &str,
+) -> PathBuf {
+    let parent = output_dir
+        .or_else(|| input.parent())
+        .unwrap_or_else(|| Path::new(""));
     let stem = input
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "image".to_string());
     let ext = input.extension().map(|e| e.to_string_lossy().into_owned());
 
+    let trimmed = name_template.trim();
+    let effective_template = if trimmed.is_empty() {
+        DEFAULT_NAME_TEMPLATE
+    } else {
+        trimmed
+    };
+
+    let base_name = sanitize_file_stem(&effective_template.replace("{name}", &stem));
+    let safe_base = if base_name.is_empty() {
+        format!("{stem}_clean")
+    } else {
+        base_name
+    };
+
     let make_candidate = |suffix: &str| {
         let file_name = match &ext {
-            Some(e) if !e.is_empty() => format!("{stem}{suffix}.{e}"),
-            _ => format!("{stem}{suffix}"),
+            Some(e) if !e.is_empty() => format!("{safe_base}{suffix}.{e}"),
+            _ => format!("{safe_base}{suffix}"),
         };
         parent.join(file_name)
     };
 
-    let initial = make_candidate("_clean");
+    let initial = make_candidate("");
     if !initial.exists() {
         return initial;
     }
 
     let mut counter: usize = 1;
     loop {
-        let candidate = make_candidate(&format!("_clean_{counter}"));
+        let candidate = make_candidate(&format!("_{counter}"));
         if !candidate.exists() {
             return candidate;
         }
@@ -127,38 +177,203 @@ fn build_clean_output_path(input: &Path) -> PathBuf {
     }
 }
 
-fn strip_jpeg(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
+/// Dosya adı şablonundan yol ayırıcı ve güvensiz karakterleri temizler.
+fn sanitize_file_stem(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| !matches!(ch, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .to_string()
+}
+
+/// Verilen girdi dosya adı ve şablon için örnek çıktı adı döndürür (UI önizleme).
+pub fn preview_output_name(input_name: &str, name_template: &str) -> String {
+    let path = Path::new(input_name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "foto".to_string());
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
+    let trimmed = name_template.trim();
+    let template = if trimmed.is_empty() {
+        DEFAULT_NAME_TEMPLATE
+    } else {
+        trimmed
+    };
+    let safe_base = sanitize_file_stem(&template.replace("{name}", &stem));
+    let final_base = if safe_base.is_empty() {
+        format!("{stem}_clean")
+    } else {
+        safe_base
+    };
+    match ext {
+        Some(e) if !e.is_empty() => format!("{final_base}.{e}"),
+        _ => final_base,
+    }
+}
+
+fn xmp_gps_error() -> String {
+    format!(
+        "[{XMP_GPS_ERROR_CODE}] XMP/metin bloğunda GPS konum verisi tespit edildi. \
+         Sızıntıyı önlemek için 'Tümünü Sil' modunu kullanın."
+    )
+}
+
+fn strip_jpeg(bytes: Vec<u8>, mode: StripMode) -> Result<(Vec<u8>, bool), String> {
     let mut jpeg =
         Jpeg::from_bytes(bytes.into()).map_err(|err| format!("JPEG ayrıştırılamadı: {err}"))?;
 
-    let had_exif = jpeg.exif().is_some();
-    jpeg.set_exif(None);
+    let mut removed = false;
 
-    let before_segments = jpeg.segments().len();
-    jpeg.segments_mut().retain(|seg| {
-        !matches!(
-            seg.marker(),
-            markers::APP1 | markers::APP13 | markers::COM
-        )
-    });
-    let removed_extra = jpeg.segments().len() != before_segments;
+    match mode {
+        StripMode::All => {
+            if jpeg.exif().is_some() {
+                jpeg.set_exif(None);
+                removed = true;
+            }
+            let before_segments = jpeg.segments().len();
+            jpeg.segments_mut().retain(|seg| {
+                !matches!(
+                    seg.marker(),
+                    markers::APP1 | markers::APP13 | markers::COM
+                )
+            });
+            removed |= jpeg.segments().len() != before_segments;
+        }
+        StripMode::GpsOnly => {
+            // XMP/IPTC segmentlerinde GPS sızıntısı kontrolü
+            let has_xmp_gps = jpeg.segments().iter().any(|seg| {
+                matches!(seg.marker(), markers::APP1 | markers::APP13)
+                    && !seg.contents().starts_with(b"Exif\0\0")
+                    && exif_filter::has_gps_in_xmp_bytes(seg.contents())
+            });
+            if has_xmp_gps {
+                return Err(xmp_gps_error());
+            }
+
+            if let Some(exif_bytes) = jpeg.exif() {
+                let (filtered, changed) =
+                    exif_filter::filter_exif_payload(&exif_bytes, StripMode::GpsOnly)
+                        .map_err(|err| format!("EXIF seçici temizlenemedi: {err}"))?;
+                if changed {
+                    if filtered.is_empty() {
+                        jpeg.set_exif(None);
+                    } else {
+                        jpeg.set_exif(Some(filtered.into()));
+                    }
+                    removed = true;
+                }
+            }
+        }
+        StripMode::KeepCameraAndDate => {
+            let filtered_exif = match jpeg.exif() {
+                Some(exif_bytes) => {
+                    let (filtered, changed) =
+                        exif_filter::filter_exif_payload(&exif_bytes, StripMode::KeepCameraAndDate)
+                            .map_err(|err| format!("EXIF seçici temizlenemedi: {err}"))?;
+                    removed |= changed;
+                    if filtered.is_empty() {
+                        None
+                    } else {
+                        Some(filtered)
+                    }
+                }
+                None => None,
+            };
+
+            let before_segments = jpeg.segments().len();
+            jpeg.segments_mut().retain(|seg| {
+                !matches!(
+                    seg.marker(),
+                    markers::APP1 | markers::APP13 | markers::COM
+                )
+            });
+            removed |= jpeg.segments().len() != before_segments;
+
+            if let Some(kept) = filtered_exif {
+                jpeg.set_exif(Some(kept.into()));
+            }
+        }
+    }
 
     let mut out = Vec::new();
     jpeg.encoder()
         .write_to(&mut out)
         .map_err(|err| format!("JPEG yazılamadı: {err}"))?;
 
-    Ok((out, had_exif || removed_extra))
+    Ok((out, removed))
 }
 
-fn strip_png(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
+fn strip_png(bytes: Vec<u8>, mode: StripMode) -> Result<(Vec<u8>, bool), String> {
     let mut png =
         Png::from_bytes(bytes.into()).map_err(|err| format!("PNG ayrıştırılamadı: {err}"))?;
 
-    let before_chunks = png.chunks().len();
-    png.chunks_mut()
-        .retain(|chunk| !PNG_METADATA_CHUNKS.contains(&chunk.kind()));
-    let removed = png.chunks().len() != before_chunks;
+    let mut removed = false;
+
+    match mode {
+        StripMode::All => {
+            let before_chunks = png.chunks().len();
+            png.chunks_mut()
+                .retain(|chunk| !PNG_METADATA_CHUNKS.contains(&chunk.kind()));
+            removed = png.chunks().len() != before_chunks;
+        }
+        StripMode::GpsOnly => {
+            let has_text_gps = png.chunks().iter().any(|chunk| {
+                PNG_TEXT_CHUNKS.contains(&chunk.kind())
+                    && exif_filter::has_gps_in_xmp_bytes(chunk.contents())
+            });
+            if has_text_gps {
+                return Err(xmp_gps_error());
+            }
+
+            let mut updated_exif: Option<Vec<u8>> = None;
+            let mut drop_exif = false;
+            if let Some(exif_chunk) = png.chunk_by_type(*b"eXIf") {
+                let (filtered, changed) =
+                    exif_filter::filter_exif_payload(exif_chunk.contents(), StripMode::GpsOnly)
+                        .map_err(|err| format!("PNG EXIF seçici temizlenemedi: {err}"))?;
+                if changed {
+                    removed = true;
+                    if filtered.is_empty() {
+                        drop_exif = true;
+                    } else {
+                        updated_exif = Some(filtered);
+                    }
+                }
+            }
+
+            if drop_exif {
+                png.chunks_mut().retain(|chunk| chunk.kind() != *b"eXIf");
+            } else if let Some(filtered) = updated_exif {
+                png.chunks_mut().retain(|chunk| chunk.kind() != *b"eXIf");
+                png.set_exif(Some(filtered.into()));
+            }
+        }
+        StripMode::KeepCameraAndDate => {
+            let mut updated_exif: Option<Vec<u8>> = None;
+            if let Some(exif_chunk) = png.chunk_by_type(*b"eXIf") {
+                let (filtered, changed) = exif_filter::filter_exif_payload(
+                    exif_chunk.contents(),
+                    StripMode::KeepCameraAndDate,
+                )
+                .map_err(|err| format!("PNG EXIF seçici temizlenemedi: {err}"))?;
+                removed |= changed;
+                if !filtered.is_empty() {
+                    updated_exif = Some(filtered);
+                }
+            }
+
+            let before_chunks = png.chunks().len();
+            png.chunks_mut()
+                .retain(|chunk| !PNG_METADATA_CHUNKS.contains(&chunk.kind()));
+            removed |= png.chunks().len() != before_chunks;
+
+            if let Some(filtered) = updated_exif {
+                png.set_exif(Some(filtered.into()));
+            }
+        }
+    }
 
     let mut out = Vec::new();
     png.encoder()
@@ -168,29 +383,93 @@ fn strip_png(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
     Ok((out, removed))
 }
 
-fn strip_webp(bytes: Vec<u8>) -> Result<(Vec<u8>, bool), String> {
+fn strip_webp(bytes: Vec<u8>, mode: StripMode) -> Result<(Vec<u8>, bool), String> {
     let mut webp =
         WebP::from_bytes(bytes.into()).map_err(|err| format!("WebP ayrıştırılamadı: {err}"))?;
 
-    let had_exif = webp.exif().is_some();
-    webp.set_exif(None);
+    let mut removed = false;
 
-    let before_chunks = webp.chunks().len();
-    webp.chunks_mut()
-        .retain(|chunk| !WEBP_METADATA_CHUNKS.contains(&chunk.id()));
-    let removed_extra = webp.chunks().len() != before_chunks;
+    match mode {
+        StripMode::All => {
+            if webp.exif().is_some() {
+                webp.set_exif(None);
+                removed = true;
+            }
+            let before_chunks = webp.chunks().len();
+            webp.chunks_mut()
+                .retain(|chunk| !WEBP_METADATA_CHUNKS.contains(&chunk.id()));
+            removed |= webp.chunks().len() != before_chunks;
+        }
+        StripMode::GpsOnly => {
+            let has_xmp_gps = webp.chunks().iter().any(|chunk| {
+                if !WEBP_XMP_CHUNKS.contains(&chunk.id()) {
+                    return false;
+                }
+                match chunk.content() {
+                    img_parts::riff::RiffContent::Data(bytes) => {
+                        exif_filter::has_gps_in_xmp_bytes(bytes)
+                    }
+                    img_parts::riff::RiffContent::List { .. } => false,
+                }
+            });
+            if has_xmp_gps {
+                return Err(xmp_gps_error());
+            }
+
+            if let Some(exif_bytes) = webp.exif() {
+                let (filtered, changed) =
+                    exif_filter::filter_exif_payload(&exif_bytes, StripMode::GpsOnly)
+                        .map_err(|err| format!("WebP EXIF seçici temizlenemedi: {err}"))?;
+                if changed {
+                    if filtered.is_empty() {
+                        webp.set_exif(None);
+                    } else {
+                        webp.set_exif(Some(filtered.into()));
+                    }
+                    removed = true;
+                }
+            }
+        }
+        StripMode::KeepCameraAndDate => {
+            let filtered_exif = match webp.exif() {
+                Some(exif_bytes) => {
+                    let (filtered, changed) =
+                        exif_filter::filter_exif_payload(&exif_bytes, StripMode::KeepCameraAndDate)
+                            .map_err(|err| format!("WebP EXIF seçici temizlenemedi: {err}"))?;
+                    removed |= changed;
+                    if filtered.is_empty() {
+                        None
+                    } else {
+                        Some(filtered)
+                    }
+                }
+                None => None,
+            };
+
+            let before_chunks = webp.chunks().len();
+            webp.chunks_mut()
+                .retain(|chunk| !WEBP_METADATA_CHUNKS.contains(&chunk.id()));
+            removed |= webp.chunks().len() != before_chunks;
+
+            if let Some(kept) = filtered_exif {
+                webp.set_exif(Some(kept.into()));
+            }
+        }
+    }
 
     let mut out = Vec::new();
     webp.encoder()
         .write_to(&mut out)
         .map_err(|err| format!("WebP yazılamadı: {err}"))?;
 
-    Ok((out, had_exif || removed_extra))
+    Ok((out, removed))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use img_parts::jpeg::JpegSegment;
+    use img_parts::png::PngChunk;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn create_temp_dir(label: &str) -> PathBuf {
@@ -201,6 +480,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("exif_cleaner_{label}_{nanos}"));
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    fn minimal_jpeg_bytes() -> Vec<u8> {
+        vec![
+            0xFF, 0xD8, // SOI
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, // SOS
+            0x00, 0xFF, 0xD9, // scan + EOI
+        ]
+    }
+
+    fn minimal_png_bytes() -> Vec<u8> {
+        vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // signature
+            0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+            0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60,
+            0x82,
+        ]
     }
 
     #[test]
@@ -230,27 +527,13 @@ mod tests {
     #[test]
     fn is_strippable_accepts_only_supported_extensions() {
         for name in [
-            "a.jpg",
-            "a.JPG",
-            "a.jpeg",
-            "a.JPEG",
-            "a.png",
-            "a.PNG",
-            "a.webp",
-            "a.WEBP",
+            "a.jpg", "a.JPG", "a.jpeg", "a.JPEG", "a.png", "a.PNG", "a.webp", "a.WEBP",
         ] {
             assert!(is_strippable(Path::new(name)), "expected strippable: {name}");
         }
 
         for name in [
-            "a.cr2",
-            "a.NEF",
-            "a.arw",
-            "a.dng",
-            "a.tiff",
-            "a.gif",
-            "a.txt",
-            "noext",
+            "a.cr2", "a.NEF", "a.arw", "a.dng", "a.tiff", "a.gif", "a.txt", "noext",
         ] {
             assert!(
                 !is_strippable(Path::new(name)),
@@ -260,22 +543,65 @@ mod tests {
     }
 
     #[test]
-    fn build_clean_output_path_avoids_collisions() {
+    fn build_output_path_supports_template_custom_dir_and_collisions() {
         let temp_dir = create_temp_dir("collision");
+        let custom_dir = temp_dir.join("out");
+        let _ = fs::create_dir_all(&custom_dir);
         let input = temp_dir.join("photo.jpg");
 
-        let first = build_clean_output_path(&input);
+        let first = build_output_path(&input, None, "{name}_clean");
         assert_eq!(first, temp_dir.join("photo_clean.jpg"));
 
         assert!(fs::write(&first, b"1").is_ok());
-        let second = build_clean_output_path(&input);
+        let second = build_output_path(&input, None, "{name}_clean");
         assert_eq!(second, temp_dir.join("photo_clean_1.jpg"));
 
         assert!(fs::write(&second, b"2").is_ok());
-        let third = build_clean_output_path(&input);
+        let third = build_output_path(&input, None, "{name}_clean");
         assert_eq!(third, temp_dir.join("photo_clean_2.jpg"));
 
+        let custom = build_output_path(&input, Some(&custom_dir), "../{name}_safe");
+        assert_eq!(custom, custom_dir.join("photo_safe.jpg"));
+
+        let fallback = build_output_path(&input, None, "   ");
+        assert_eq!(fallback, temp_dir.join("photo_clean_2.jpg"));
+
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn gps_only_errors_on_jpeg_with_xmp_gps() {
+        let mut jpeg = Jpeg::from_bytes(minimal_jpeg_bytes().into()).expect("valid jpeg");
+        jpeg.segments_mut().insert(
+            0,
+            JpegSegment::new_with_contents(
+                markers::APP1,
+                b"http://ns.adobe.com/xap/1.0/\0<rdf exif:GPSLatitude=\"41,0N\"/>"
+                    .to_vec()
+                    .into(),
+            ),
+        );
+        let mut raw = Vec::new();
+        jpeg.encoder().write_to(&mut raw).expect("encode jpeg");
+
+        let err = strip_metadata_bytes_with_mode(&raw, ImageFormat::Jpeg, StripMode::GpsOnly)
+            .expect_err("expected XMP GPS error");
+        assert!(err.contains(XMP_GPS_ERROR_CODE));
+    }
+
+    #[test]
+    fn gps_only_errors_on_png_with_text_gps() {
+        let mut png = Png::from_bytes(minimal_png_bytes().into()).expect("valid png");
+        png.chunks_mut().insert(
+            1,
+            PngChunk::new(*b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0exif:GPSLongitude=28.9".to_vec().into()),
+        );
+        let mut raw = Vec::new();
+        png.encoder().write_to(&mut raw).expect("encode png");
+
+        let err = strip_metadata_bytes_with_mode(&raw, ImageFormat::Png, StripMode::GpsOnly)
+            .expect_err("expected XMP GPS error");
+        assert!(err.contains(XMP_GPS_ERROR_CODE));
     }
 
     #[test]

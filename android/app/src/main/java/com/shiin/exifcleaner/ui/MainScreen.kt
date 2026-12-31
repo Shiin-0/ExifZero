@@ -34,8 +34,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.FilterChip
 import com.shiin.exifcleaner.GpsCoords
 import com.shiin.exifcleaner.PhotoMetadata
+import com.shiin.exifcleaner.ProcessReport
+import com.shiin.exifcleaner.StripMode
 import java.util.Locale
 
 private val GpsBannerBackground = Color(0xFF382C12)
@@ -46,8 +49,8 @@ private val ErrorBannerBackground = Color(0xFF3A1C1C)
 sealed class SaveStatus {
     data object Idle : SaveStatus()
     data object Saving : SaveStatus()
-    data class Success(val message: String) : SaveStatus()
-    data class Error(val message: String) : SaveStatus()
+    data class Success(val message: String, val report: ProcessReport? = null) : SaveStatus()
+    data class Error(val message: String, val canFallbackToAll: Boolean = false) : SaveStatus()
 }
 
 sealed class UiState {
@@ -57,6 +60,7 @@ sealed class UiState {
         val metadata: PhotoMetadata,
         val canStrip: Boolean,
         val stripDisabledReason: String? = null,
+        val selectedStripMode: StripMode = StripMode.ALL,
         val saveStatus: SaveStatus = SaveStatus.Idle,
     ) : UiState()
     data class Error(val message: String) : UiState()
@@ -66,7 +70,9 @@ sealed class UiState {
 fun MainScreen(
     uiState: UiState,
     onPickPhoto: () -> Unit,
+    onSelectStripMode: (StripMode) -> Unit,
     onCleanAndSave: () -> Unit,
+    onRetryWithAll: () -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -84,7 +90,9 @@ fun MainScreen(
                 is UiState.Loaded -> LoadedContent(
                     state = uiState,
                     onPickPhoto = onPickPhoto,
+                    onSelectStripMode = onSelectStripMode,
                     onCleanAndSave = onCleanAndSave,
+                    onRetryWithAll = onRetryWithAll,
                 )
                 is UiState.Error -> ErrorContent(
                     message = uiState.message,
@@ -145,7 +153,9 @@ private fun LoadingContent() {
 private fun LoadedContent(
     state: UiState.Loaded,
     onPickPhoto: () -> Unit,
+    onSelectStripMode: (StripMode) -> Unit,
     onCleanAndSave: () -> Unit,
+    onRetryWithAll: () -> Unit,
 ) {
     val metadata = state.metadata
     val isSaving = state.saveStatus is SaveStatus.Saving
@@ -242,20 +252,80 @@ private fun LoadedContent(
             }
         }
 
+        // Temizleme modu / preset seçici
+        if (state.canStrip) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Temizleme Profili",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StripMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.selectedStripMode == mode,
+                                onClick = { onSelectStripMode(mode) },
+                                enabled = !isSaving,
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Kayıt durum mesajları
         when (val saveStatus = state.saveStatus) {
-            is SaveStatus.Success -> WarningBanner(
-                text = saveStatus.message,
-                backgroundColor = SuccessBannerBackground,
-                borderColor = ExifGreen.copy(alpha = 0.6f),
-                textColor = ExifGreen,
-            )
-            is SaveStatus.Error -> WarningBanner(
-                text = saveStatus.message,
-                backgroundColor = ErrorBannerBackground,
-                borderColor = ExifRed.copy(alpha = 0.6f),
-                textColor = ExifRed,
-            )
+            is SaveStatus.Success -> {
+                val reportText = saveStatus.report?.let { report ->
+                    val pct = String.format(Locale.US, "%.1f", report.savedPercent.coerceAtLeast(0.0))
+                    "\n${formatFileSize(report.originalSizeBytes)} → ${formatFileSize(report.outputSizeBytes)} · %$pct tasarruf · ${report.durationMs} ms"
+                } ?: ""
+                WarningBanner(
+                    text = saveStatus.message + reportText,
+                    backgroundColor = SuccessBannerBackground,
+                    borderColor = ExifGreen.copy(alpha = 0.6f),
+                    textColor = ExifGreen,
+                )
+            }
+            is SaveStatus.Error -> {
+                WarningBanner(
+                    text = saveStatus.message,
+                    backgroundColor = ErrorBannerBackground,
+                    borderColor = ExifRed.copy(alpha = 0.6f),
+                    textColor = ExifRed,
+                )
+                if (saveStatus.canFallbackToAll) {
+                    OutlinedButton(
+                        onClick = onRetryWithAll,
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(text = "Tümünü Sil (All) ile Tekrar Dene")
+                    }
+                }
+            }
             SaveStatus.Idle, SaveStatus.Saving -> Unit
         }
 
