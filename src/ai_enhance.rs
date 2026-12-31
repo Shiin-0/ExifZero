@@ -32,7 +32,11 @@ pub fn enhance_image_with_model(
     let scale = scale_factor.max(1);
     ai_models::check_ai_pixel_budget(src_w, src_h, scale, max_output_pixels)?;
 
-    let mut session = Session::builder()
+    let env = ort::init()
+        .with_name("ExifZero")
+        .build()
+        .map_err(|err| format!("ONNX ortamı başlatılamadı: {err}"))?;
+    let mut session = Session::builder(&env)
         .map_err(|err| format!("ONNX oturumu başlatılamadı: {err}"))?
         .commit_from_file(model_path)
         .map_err(|err| format!("ONNX modeli yüklenemedi ({}): {err}", model_path.display()))?;
