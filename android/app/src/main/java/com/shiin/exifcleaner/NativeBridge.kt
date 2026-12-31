@@ -51,6 +51,19 @@ enum class Rotation(val wireValue: String) {
     }
 }
 
+data class AiEnhanceOptions(
+    val enabled: Boolean = false,
+    val modelId: String? = "clear_reality_v1_4x",
+    val tileSize: Int = 256,
+    val scaleFactor: Int = 4,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("enabled", enabled)
+        .put("model_id", modelId ?: JSONObject.NULL)
+        .put("tile_size", tileSize)
+        .put("scale_factor", scaleFactor)
+}
+
 data class ImageTransformOptions(
     val outputFormat: OutputFormat = OutputFormat.KEEP,
     val jpegQuality: Int = 85,
@@ -66,6 +79,7 @@ data class ImageTransformOptions(
     val flipHorizontal: Boolean = false,
     val flipVertical: Boolean = false,
     val cropAspect: CropAspect = CropAspect.ORIGINAL,
+    val ai: AiEnhanceOptions = AiEnhanceOptions(),
 ) {
     fun isActive(): Boolean {
         return outputFormat != OutputFormat.KEEP ||
@@ -78,7 +92,8 @@ data class ImageTransformOptions(
             rotation != Rotation.DEG_0 ||
             flipHorizontal ||
             flipVertical ||
-            cropAspect != CropAspect.ORIGINAL
+            cropAspect != CropAspect.ORIGINAL ||
+            ai.enabled
     }
 
     fun toJson(): JSONObject {
@@ -111,6 +126,7 @@ data class ImageTransformOptions(
             .put("target_size_kb", targetSizeKb ?: JSONObject.NULL)
             .put("resize", resizeObj)
             .put("adjustments", adjObj)
+            .put("ai", ai.toJson())
     }
 }
 
@@ -180,6 +196,16 @@ object NativeBridge {
         maxEdgePx: Int,
         afterOut: Array<ByteArray?>,
     ): ByteArray
+
+    external fun isAiSupported(): Boolean
+
+    external fun getAiCatalogJson(): String
+
+    external fun processImageFile(
+        inputPath: String,
+        outputPath: String,
+        optionsJson: String,
+    ): String
 
     fun buildOptionsJson(
         stripMode: StripMode,

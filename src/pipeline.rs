@@ -6,6 +6,8 @@ use std::time::Instant;
 
 use image::GenericImageView;
 
+use crate::ai_enhance;
+use crate::ai_models;
 use crate::exif_filter;
 use crate::exif_stripper;
 use crate::image_ops;
@@ -18,6 +20,21 @@ pub fn process_bytes(
     bytes: &[u8],
     file_name: &str,
     options: &ProcessOptions,
+) -> Result<(Vec<u8>, ProcessReport), String> {
+    process_bytes_with_budget(
+        bytes,
+        file_name,
+        options,
+        ai_models::DEFAULT_DESKTOP_MAX_OUTPUT_PIXELS,
+    )
+}
+
+/// Mobil/kısıtlı bellek ortamları için açık AI piksel bütçesiyle bellek içi işleme yapar.
+pub fn process_bytes_with_budget(
+    bytes: &[u8],
+    file_name: &str,
+    options: &ProcessOptions,
+    max_ai_output_pixels: u64,
 ) -> Result<(Vec<u8>, ProcessReport), String> {
     let start = Instant::now();
     let input_format = exif_stripper::detect_format_from_name(file_name).ok_or_else(|| {
@@ -60,6 +77,19 @@ pub fn process_bytes(
     let mut img = image_ops::decode_image(bytes, input_format)?;
     img = image_ops::apply_orientation(img, orientation);
     img = image_ops::apply_transforms(img, &options.image_ops.adjustments);
+
+    if options.image_ops.ai.enabled {
+        let model_path = resolve_ai_model_path(&options.image_ops.ai)?;
+        img = ai_enhance::enhance_image_with_model(
+            &img,
+            &model_path,
+            options.image_ops.ai.scale_factor,
+            options.image_ops.ai.tile_size,
+            ai_models::DEFAULT_TILE_OVERLAP,
+            max_ai_output_pixels,
+        )?;
+    }
+
     img = image_ops::resize_image(img, options.image_ops.resize)?;
     img = image_ops::apply_adjustments(img, &options.image_ops.adjustments);
 
@@ -162,6 +192,78 @@ pub fn process_file(
     })?;
 
     Ok((output_path, report))
+}
+
+/// Dosya yolundan okuyup verilen hedef yola doğrudan yazar (Android büyük/AI işlerinde OOM koruması).
+pub fn process_file_to_path(
+    input_path: &Path,
+    output_path: &Path,
+    options: &ProcessOptions,
+    max_ai_output_pixels: u64,
+) -> Result<ProcessReport, String> {
+    let file_name = input_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Geçersiz dosya adı: {}", input_path.display()))?;
+
+    let raw_bytes = fs::read(input_path)
+        .map_err(|err| format!("Dosya okunamadı ({}): {err}", input_path.display()))?;
+
+    let (output_bytes, report) =
+        process_bytes_with_budget(&raw_bytes, file_name, options, max_ai_output_pixels)?;
+
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!("Çıktı klasörü oluşturulamadı ({}): {err}", parent.display())
+        })?;
+    }
+
+    fs::write(output_path, output_bytes).map_err(|err| {
+        format!(
+            "İşlenmiş dosya kaydedilemedi ({}): {err}",
+            output_path.display()
+        )
+    })?;
+
+    Ok(report)
+}
+
+fn resolve_ai_model_path(ai: &crate::presets::AiEnhanceOptions) -> Result<PathBuf, String> {
+    if !ai_enhance::is_ai_compiled() {
+        return Err(
+            "Bu sürüm ultra hafif Standart sürümdür (AI kapalı). \
+             AI iyileştirme için AI Edition (--features ai) derlemesini kullanın."
+                .to_string(),
+        );
+    }
+
+    if let Some(custom) = &ai.custom_model_path {
+        if custom.is_file() {
+            return Ok(custom.clone());
+        }
+        return Err(format!("Seçili özel model bulunamadı: {}", custom.display()));
+    }
+
+    let model_id = ai
+        .model_id
+        .as_deref()
+        .ok_or_else(|| "AI modeli seçilmedi.".to_string())?;
+    let spec = ai_models::default_model_catalog()
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| format!("Bilinmeyen AI modeli: {model_id}"))?;
+    let dir = ai_models::models_dir()
+        .ok_or_else(|| "Yerel model önbellek klasörü belirlenemedi.".to_string())?;
+    let candidate = dir.join(&spec.file_name);
+    if !candidate.is_file() {
+        return Err(format!(
+            "'{}' modeli yüklü değil. AI sekmesinden yerel .onnx dosyasını içe aktarın.",
+            spec.name
+        ));
+    }
+    Ok(candidate)
 }
 
 /// Bir hata mesajının XMP GPS sızıntı tespiti kaynaklı olup olmadığını kontrol eder.

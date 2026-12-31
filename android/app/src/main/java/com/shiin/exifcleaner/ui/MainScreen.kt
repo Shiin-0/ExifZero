@@ -244,7 +244,7 @@ private fun LoadedContent(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
-                listOf("Gizlilik", "Boyut & Format", "Ayarlar").forEachIndexed { idx, title ->
+                listOf("Gizlilik", "Boyut & Format", "Ayarlar", "AI").forEachIndexed { idx, title ->
                     Tab(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
@@ -273,7 +273,12 @@ private fun LoadedContent(
                 isSaving = isSaving,
                 onUpdate = onUpdateImageOptions,
             )
-            else -> AdjustmentsTabContent(
+            selectedTab == 2 -> AdjustmentsTabContent(
+                options = state.imageOptions,
+                isSaving = isSaving,
+                onUpdate = onUpdateImageOptions,
+            )
+            else -> AiTabContent(
                 options = state.imageOptions,
                 isSaving = isSaving,
                 onUpdate = onUpdateImageOptions,
@@ -740,6 +745,100 @@ private fun AdjustmentsTabContent(
             ) {
                 Text("Ayarları Sıfırla")
             }
+        }
+    }
+}
+
+@Composable
+private fun AiTabContent(
+    options: ImageTransformOptions,
+    isSaving: Boolean,
+    onUpdate: (ImageTransformOptions) -> Unit,
+) {
+    val aiSupported = remember {
+        try {
+            com.shiin.exifcleaner.NativeBridge.isAiSupported()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!aiSupported) {
+                WarningBanner(
+                    text = "Bu APK ultra hafif Standart sürümdür (ONNX Runtime dahil değil). AI çıkarımı için AI Edition (--features ai) APK derlemesini kullanın.",
+                    backgroundColor = RawBannerBackground,
+                    borderColor = ExifMuted.copy(alpha = 0.5f),
+                    textColor = ExifAmber,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "AI İyileştirmeyi Etkinleştir",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Checkbox(
+                        checked = options.ai.enabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate(options.copy(ai = options.ai.copy(enabled = enabled)))
+                        },
+                        enabled = !isSaving,
+                    )
+                }
+
+                Text(text = "Karo (Tile) Boyutu", style = MaterialTheme.typography.bodySmall, color = ExifMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(256, 512).forEach { size ->
+                        FilterChip(
+                            selected = options.ai.tileSize == size,
+                            onClick = { onUpdate(options.copy(ai = options.ai.copy(tileSize = size))) },
+                            enabled = !isSaving,
+                            label = { Text("${size}px") },
+                        )
+                    }
+                }
+
+                Text(text = "Ölçek", style = MaterialTheme.typography.bodySmall, color = ExifMuted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1, 4).forEach { scale ->
+                        FilterChip(
+                            selected = options.ai.scaleFactor == scale,
+                            onClick = { onUpdate(options.copy(ai = options.ai.copy(scaleFactor = scale))) },
+                            enabled = !isSaving,
+                            label = { Text("${scale}×") },
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Güvenli maksimum çıktı sınırı: 36 MP (OOM koruması).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ExifMuted,
+                )
+            }
+
+            HorizontalDivider(color = ExifSurfaceVariant)
+            Text(
+                text = "Önerilen Hafif Modeller (ONNX)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            DetailRow(label = "4x ClearReality V1", value = "~1.7 MB · Upscale")
+            DetailRow(label = "Zero-DCE++", value = "<2 MB · Düşük Işık")
+            DetailRow(label = "RealESR-General x4v3", value = "~4.9 MB · Denoise")
+            DetailRow(label = "4x PurePhoto RealPLKSR", value = "~29.9 MB · HQ")
         }
     }
 }

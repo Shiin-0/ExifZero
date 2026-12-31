@@ -222,7 +222,40 @@ fn default_jpeg_quality() -> u8 {
     DEFAULT_JPEG_QUALITY
 }
 
-/// Faz 2 yeniden boyutlandırma, format/sıkıştırma ve temel görsel ayarlar.
+fn default_ai_tile_size() -> u32 {
+    256
+}
+
+fn default_ai_scale_factor() -> u32 {
+    4
+}
+
+/// İsteğe bağlı hafif AI iyileştirme ayarları.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiEnhanceOptions {
+    pub enabled: bool,
+    pub model_id: Option<String>,
+    pub custom_model_path: Option<PathBuf>,
+    #[serde(default = "default_ai_tile_size")]
+    pub tile_size: u32,
+    #[serde(default = "default_ai_scale_factor")]
+    pub scale_factor: u32,
+}
+
+impl Default for AiEnhanceOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_id: Some("clear_reality_v1_4x".to_string()),
+            custom_model_path: None,
+            tile_size: default_ai_tile_size(),
+            scale_factor: default_ai_scale_factor(),
+        }
+    }
+}
+
+/// Faz 2 & Faz 3 yeniden boyutlandırma, format/sıkıştırma, temel görsel ayarlar ve opsiyonel AI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImageTransformOptions {
@@ -232,6 +265,7 @@ pub struct ImageTransformOptions {
     pub target_size_kb: Option<u32>,
     pub resize: ResizeMode,
     pub adjustments: Adjustments,
+    pub ai: AiEnhanceOptions,
 }
 
 impl Default for ImageTransformOptions {
@@ -242,20 +276,21 @@ impl Default for ImageTransformOptions {
             target_size_kb: None,
             resize: ResizeMode::None,
             adjustments: Adjustments::default(),
+            ai: AiEnhanceOptions::default(),
         }
     }
 }
 
 impl ImageTransformOptions {
-    /// Herhangi bir yeniden encode gerektiren görsel işlem/dönüşüm aktif mi?
+    /// Herhangi bir yeniden encode gerektiren görsel işlem/dönüşüm veya AI aktif mi?
     ///
-    /// `output_format == Keep` ve `target_size_kb == None` ve boyut/ayar kapalıysa
-    /// varsayılan **kayıpsız** EXIF temizleme yolu kullanılır.
+    /// Hepsi kapalıysa varsayılan **kayıpsız** EXIF temizleme yolu kullanılır.
     pub fn is_active(&self) -> bool {
         self.output_format != OutputFormat::Keep
             || self.target_size_kb.is_some()
             || self.resize.is_active()
             || self.adjustments.is_active()
+            || self.ai.enabled
     }
 }
 
@@ -370,6 +405,7 @@ pub fn default_presets() -> Vec<Preset> {
                 target_size_kb: None,
                 resize: ResizeMode::MaxLongEdge { max_px: 2048 },
                 adjustments: Adjustments::default(),
+                ai: AiEnhanceOptions::default(),
             },
         },
         Preset {
@@ -384,6 +420,7 @@ pub fn default_presets() -> Vec<Preset> {
                 target_size_kb: Some(500),
                 resize: ResizeMode::MaxLongEdge { max_px: 1920 },
                 adjustments: Adjustments::default(),
+                ai: AiEnhanceOptions::default(),
             },
         },
     ]
@@ -432,6 +469,7 @@ mod tests {
                     flip_vertical: false,
                     crop_aspect: CropAspect::Square1x1,
                 },
+                ..Default::default()
             },
         };
         let json = serde_json::to_string(&opts).expect("serialize");

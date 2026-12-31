@@ -8,6 +8,10 @@ use jni::objects::{JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jbyteArray, jstring};
 use serde::Serialize;
 
+#[path = "../../src/ai_enhance.rs"]
+pub mod ai_enhance;
+#[path = "../../src/ai_models.rs"]
+pub mod ai_models;
 #[path = "../../src/exif_filter.rs"]
 pub mod exif_filter;
 #[path = "../../src/exif_reader.rs"]
@@ -380,6 +384,90 @@ pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_renderPreviewByte
             ptr::null_mut()
         }
     }
+}
+
+/// Pure Rust helper that returns the JSON envelope for the AI model catalog.
+pub fn ai_catalog_to_json() -> String {
+    let catalog = ai_models::default_model_catalog();
+    serde_json::to_string(&OkResponse {
+        ok: true,
+        data: catalog,
+    })
+    .unwrap_or_else(|err| serialize_error(&format!("AI catalog serialization failed: {err}")))
+}
+
+/// Pure Rust helper for file-path-based processing (avoids JNI ByteArray copies for 4x AI outputs).
+pub fn process_image_file_json(input_path: &str, output_path: &str, options_json: &str) -> String {
+    let options: ProcessOptions = if options_json.trim().is_empty() {
+        ProcessOptions::default()
+    } else {
+        match serde_json::from_str(options_json) {
+            Ok(o) => o,
+            Err(err) => return serialize_error(&format!("Geçersiz işlem ayarları JSON: {err}")),
+        }
+    };
+
+    match pipeline::process_file_to_path(
+        std::path::Path::new(input_path),
+        std::path::Path::new(output_path),
+        &options,
+        ai_models::DEFAULT_MOBILE_MAX_OUTPUT_PIXELS,
+    ) {
+        Ok(report) => serde_json::to_string(&OkResponse {
+            ok: true,
+            data: report,
+        })
+        .unwrap_or_else(|err| serialize_error(&format!("Report serialization failed: {err}"))),
+        Err(err) => serialize_error(&err),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_isAiSupported(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jboolean {
+    if ai_enhance::is_ai_compiled() { 1 } else { 0 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_getAiCatalogJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let json = catch_unwind(AssertUnwindSafe(ai_catalog_to_json))
+        .unwrap_or_else(|_| serialize_error("Unexpected native panic while reading AI catalog"));
+    new_jstring_or_null(&mut env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_shiin_exifcleaner_NativeBridge_processImageFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    options_json: JString,
+) -> jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let in_p: String = match env.get_string(&input_path) {
+            Ok(s) => s.into(),
+            Err(err) => return serialize_error(&format!("Failed to read input path: {err}")),
+        };
+        let out_p: String = match env.get_string(&output_path) {
+            Ok(s) => s.into(),
+            Err(err) => return serialize_error(&format!("Failed to read output path: {err}")),
+        };
+        let opts: String = match env.get_string(&options_json) {
+            Ok(s) => s.into(),
+            Err(err) => return serialize_error(&format!("Failed to read options JSON: {err}")),
+        };
+
+        process_image_file_json(&in_p, &out_p, &opts)
+    }));
+
+    let json =
+        result.unwrap_or_else(|_| serialize_error("Unexpected native panic while processing file"));
+    new_jstring_or_null(&mut env, &json)
 }
 
 #[cfg(test)]

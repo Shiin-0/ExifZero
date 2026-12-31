@@ -11,18 +11,32 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.os }} · ${{ matrix.flavor }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
+            flavor: standard
+            cargo_args: ""
             binary_path: target/release/exif-cleaner.exe
             asset_name: exif-cleaner-windows-x86_64.exe
           - os: ubuntu-latest
+            flavor: standard
+            cargo_args: ""
             binary_path: target/release/exif-cleaner
             asset_name: exif-cleaner-linux-x86_64
+          - os: windows-latest
+            flavor: ai
+            cargo_args: "--features ai"
+            binary_path: target/release/exif-cleaner.exe
+            asset_name: exif-cleaner-ai-windows-x86_64.exe
+          - os: ubuntu-latest
+            flavor: ai
+            cargo_args: "--features ai"
+            binary_path: target/release/exif-cleaner
+            asset_name: exif-cleaner-ai-linux-x86_64
 
     steps:
       - name: Checkout repository
@@ -51,7 +65,7 @@ jobs:
             pkg-config
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked ${{ matrix.cargo_args }}
 
       - name: Rename binary artifact
         shell: bash

@@ -8,6 +8,8 @@ use std::thread;
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, Stroke, StrokeKind};
 
+use exif_cleaner::ai_enhance;
+use exif_cleaner::ai_models;
 use exif_cleaner::exif_filter;
 use exif_cleaner::exif_reader::{self, PhotoMetadata};
 use exif_cleaner::exif_stripper;
@@ -38,6 +40,7 @@ enum DetailTab {
     Privacy,
     SizeAndFormat,
     Adjustments,
+    Ai,
 }
 
 #[derive(Clone, Debug)]
@@ -1316,6 +1319,198 @@ impl ExifCleanerApp {
         }
     }
 
+    fn render_ai_tab(&mut self, ui: &mut egui::Ui) {
+        let is_busy = self.batch_worker.is_some();
+        let ai_compiled = ai_enhance::is_ai_compiled();
+        let mut changed = false;
+
+        if !ai_compiled {
+            egui::Frame::new()
+                .fill(RAW_BG_COLOR)
+                .stroke(Stroke::new(1.0, Color32::from_gray(90)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(
+                            "Bu sürüm ultra hafif Standart sürümdür (ONNX Runtime dahil değil). \
+                             Modelleri şimdiden içe aktarabilirsiniz; çalıştırmak için AI Edition \
+                             (--features ai) derlemesini kullanın.",
+                        )
+                        .size(12.0)
+                        .color(AMBER_COLOR),
+                    );
+                });
+            ui.add_space(8.0);
+        }
+
+        let models_dir = ai_models::models_dir();
+        let installed = models_dir
+            .as_deref()
+            .map(ai_models::list_installed_models)
+            .unwrap_or_default();
+        let catalog = ai_models::default_model_catalog();
+
+        egui::Frame::new()
+            .fill(Color32::from_gray(28))
+            .stroke(Stroke::new(1.0, Color32::from_gray(52)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_enabled_ui(!is_busy, |ui| {
+                    if ai_compiled {
+                        let ai = &mut self.settings.image_ops.ai;
+                        changed |= ui.checkbox(&mut ai.enabled, "AI İyileştirmeyi Etkinleştir").changed();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Karo (Tile):").size(12.0).color(MUTED_COLOR));
+                            for size in [256u32, 512u32] {
+                                if ui.selectable_label(ai.tile_size == size, format!("{size}px")).clicked()
+                                    && ai.tile_size != size
+                                {
+                                    ai.tile_size = size;
+                                    changed = true;
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Ölçek:").size(12.0).color(MUTED_COLOR));
+                            for scale in [1u32, 4u32] {
+                                if ui.selectable_label(ai.scale_factor == scale, format!("{scale}×")).clicked()
+                                    && ai.scale_factor != scale
+                                {
+                                    ai.scale_factor = scale;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.label(
+                            RichText::new("Güvenli maksimum çıktı sınırı: 64 MP (OOM koruması)")
+                                .size(11.0)
+                                .color(MUTED_COLOR),
+                        );
+                        ui.separator();
+                    }
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Hafif Açık Kaynak Modeller (ONNX)")
+                                .size(12.0)
+                                .strong()
+                                .color(ACCENT_COLOR),
+                        );
+                        if ui.small_button("Yerel .onnx İçe Aktar").clicked()
+                            && let Some(src) = rfd::FileDialog::new()
+                                .add_filter("ONNX Model", &["onnx"])
+                                .pick_file()
+                            && let Some(dir) = &models_dir
+                        {
+                            match ai_models::import_local_model(&src, dir, None) {
+                                Ok(dst) => {
+                                    self.settings.image_ops.ai.custom_model_path = Some(dst.clone());
+                                    self.global_message = Some(format!(
+                                        "✓ Model içe aktarıldı: {}",
+                                        dst.display()
+                                    ));
+                                    changed = true;
+                                }
+                                Err(err) => {
+                                    self.global_message = Some(format!("Model hatası: {err}"));
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    for spec in &catalog {
+                        let is_installed = installed
+                            .iter()
+                            .any(|m| m.catalog_id.as_deref() == Some(spec.id.as_str()));
+                        let selected = self.settings.image_ops.ai.model_id.as_deref()
+                            == Some(spec.id.as_str())
+                            && self.settings.image_ops.ai.custom_model_path.is_none();
+
+                        ui.horizontal_wrapped(|ui| {
+                            let badge = if is_installed { "●" } else { "○" };
+                            let badge_color = if is_installed { GREEN_COLOR } else { MUTED_COLOR };
+                            ui.label(RichText::new(badge).color(badge_color));
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    format!(
+                                        "{} (~{:.1} MB · {})",
+                                        spec.name,
+                                        spec.approx_size_mb,
+                                        spec.task.label()
+                                    ),
+                                )
+                                .on_hover_text(&spec.description)
+                                .clicked()
+                            {
+                                self.settings.image_ops.ai.model_id = Some(spec.id.clone());
+                                self.settings.image_ops.ai.scale_factor = spec.scale_factor;
+                                self.settings.image_ops.ai.tile_size = spec.recommended_tile_size;
+                                self.settings.image_ops.ai.custom_model_path = None;
+                                changed = true;
+                            }
+                        });
+                    }
+
+                    if !installed.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new("Kurulu Modeller").size(12.0).color(MUTED_COLOR));
+                        for model in &installed {
+                            ui.horizontal(|ui| {
+                                let is_selected = self
+                                    .settings
+                                    .image_ops
+                                    .ai
+                                    .custom_model_path
+                                    .as_deref()
+                                    == Some(model.path.as_path());
+                                if ui
+                                    .selectable_label(
+                                        is_selected,
+                                        format!(
+                                            "{} ({})",
+                                            model.file_name,
+                                            exif_reader::format_file_size(model.size_bytes)
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    self.settings.image_ops.ai.custom_model_path =
+                                        Some(model.path.clone());
+                                    changed = true;
+                                }
+                                if ui.small_button("Sil").clicked() {
+                                    match ai_models::delete_installed_model(&model.path) {
+                                        Ok(()) => {
+                                            if is_selected {
+                                                self.settings.image_ops.ai.custom_model_path = None;
+                                                changed = true;
+                                            }
+                                            self.global_message = Some(format!(
+                                                "Model silindi: {}",
+                                                model.file_name
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            self.global_message = Some(format!("Hata: {err}"));
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+
+        if changed {
+            self.persist_settings();
+        }
+    }
+
     fn render_detail_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let Some(index) = self.selected_index else {
             ui.centered_and_justified(|ui| {
@@ -1352,8 +1547,8 @@ impl ExifCleanerApp {
                 ui.add_space(8.0);
             }
 
-            // 3 sade sekme
-            ui.horizontal(|ui| {
+            // 4 sade sekme
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.active_tab, DetailTab::Privacy, "Gizlilik & Çıktı");
                 ui.selectable_value(
                     &mut self.active_tab,
@@ -1361,6 +1556,7 @@ impl ExifCleanerApp {
                     "Boyut & Format",
                 );
                 ui.selectable_value(&mut self.active_tab, DetailTab::Adjustments, "Ayarlar");
+                ui.selectable_value(&mut self.active_tab, DetailTab::Ai, "AI");
             });
             ui.separator();
 
@@ -1368,6 +1564,7 @@ impl ExifCleanerApp {
                 DetailTab::Privacy => self.render_privacy_tab(ui, meta, &entry.status),
                 DetailTab::SizeAndFormat => self.render_size_format_tab(ui),
                 DetailTab::Adjustments => self.render_adjustments_tab(ui),
+                DetailTab::Ai => self.render_ai_tab(ui),
             }
 
             ui.add_space(12.0);

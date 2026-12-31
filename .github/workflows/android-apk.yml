@@ -2,6 +2,12 @@ name: Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      include_ai:
+        description: "AI Edition (--features ai) APK derle"
+        required: false
+        default: false
+        type: boolean
   push:
     tags:
       - 'android-v*'
@@ -65,7 +71,11 @@ jobs:
       - name: Build Rust JNI library (arm64-v8a)
         working-directory: android-bridge
         run: |
-          cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
+          if [ "${{ inputs.include_ai }}" = "true" ]; then
+            cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release --features ai
+          else
+            cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
+          fi
           SO_PATH="../android/app/src/main/jniLibs/arm64-v8a/libexif_cleaner_android.so"
           test -f "$SO_PATH"
           ls -lh "$SO_PATH"
