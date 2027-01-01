@@ -218,10 +218,19 @@ mod tests {
             "photo.raf",
             "photo.RW2",
         ] {
-            assert!(is_raw_extension(Path::new(raw_name)), "failed for {raw_name}");
+            assert!(
+                is_raw_extension(Path::new(raw_name)),
+                "failed for {raw_name}"
+            );
         }
 
-        for non_raw_name in ["photo.jpg", "photo.JPEG", "photo.png", "photo.webp", "noext"] {
+        for non_raw_name in [
+            "photo.jpg",
+            "photo.JPEG",
+            "photo.png",
+            "photo.webp",
+            "noext",
+        ] {
             assert!(
                 !is_raw_extension(Path::new(non_raw_name)),
                 "unexpectedly raw: {non_raw_name}"

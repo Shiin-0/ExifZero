@@ -42,7 +42,8 @@ pub fn process_bytes_with_budget(
     })?;
 
     let original_size_bytes = bytes.len() as u64;
-    let target_format = image_ops::resolve_output_format(input_format, options.image_ops.output_format);
+    let target_format =
+        image_ops::resolve_output_format(input_format, options.image_ops.output_format);
     let format_changed = target_format != input_format;
 
     if !options.image_ops.is_active() && !format_changed {
@@ -164,8 +165,10 @@ pub fn process_file(
     let input_format = exif_stripper::detect_format_from_name(file_name).ok_or_else(|| {
         format!("RAW veya desteklenmeyen formatlarda işlem desteklenmiyor: {file_name}")
     })?;
-    let target_format = image_ops::resolve_output_format(input_format, options.image_ops.output_format);
-    let ext_override = (target_format != input_format).then(|| image_ops::output_extension_for(target_format));
+    let target_format =
+        image_ops::resolve_output_format(input_format, options.image_ops.output_format);
+    let ext_override =
+        (target_format != input_format).then(|| image_ops::output_extension_for(target_format));
 
     let raw_bytes = fs::read(input_path)
         .map_err(|err| format!("Dosya okunamadı ({}): {err}", input_path.display()))?;
@@ -215,9 +218,8 @@ pub fn process_file_to_path(
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|err| {
-            format!("Çıktı klasörü oluşturulamadı ({}): {err}", parent.display())
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Çıktı klasörü oluşturulamadı ({}): {err}", parent.display()))?;
     }
 
     fs::write(output_path, output_bytes).map_err(|err| {
@@ -232,26 +234,27 @@ pub fn process_file_to_path(
 
 fn resolve_ai_model_path(ai: &crate::presets::AiEnhanceOptions) -> Result<PathBuf, String> {
     if !ai_enhance::is_ai_compiled() {
-        return Err(
-            "Bu sürüm ultra hafif Standart sürümdür (AI kapalı). \
+        return Err("Bu sürüm ultra hafif Standart sürümdür (AI kapalı). \
              AI iyileştirme için AI Edition (--features ai) derlemesini kullanın."
-                .to_string(),
-        );
+            .to_string());
     }
 
     if let Some(custom) = &ai.custom_model_path {
         if custom.is_file() {
             return Ok(custom.clone());
         }
-        return Err(format!("Seçili özel model bulunamadı: {}", custom.display()));
+        return Err(format!(
+            "Seçili özel model bulunamadı: {}",
+            custom.display()
+        ));
     }
 
     let model_id = ai
         .model_id
         .as_deref()
         .ok_or_else(|| "AI modeli seçilmedi.".to_string())?;
-    let dir = ai_models::models_dir()
-        .unwrap_or_else(|| std::env::temp_dir().join("exifzero_models"));
+    let dir =
+        ai_models::models_dir().unwrap_or_else(|| std::env::temp_dir().join("exifzero_models"));
     ai_models::ensure_embedded_model_extracted(model_id, &dir)
 }
 

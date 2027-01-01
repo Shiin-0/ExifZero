@@ -17,7 +17,7 @@ use exif_cleaner::image_ops;
 use exif_cleaner::pipeline;
 use exif_cleaner::presets::{
     Adjustments, CropAspect, DEFAULT_NAME_TEMPLATE, ImageTransformOptions, MIN_JPEG_QUALITY,
-    OutputFormat, ProcessReport, ResizeMode, StripMode, default_presets,
+    OutputFormat, ProcessOptions, ProcessReport, ResizeMode, StripMode, default_presets,
 };
 use exif_cleaner::settings::{self, AppSettings};
 
@@ -95,6 +95,8 @@ pub struct ExifCleanerApp {
     global_message: Option<String>,
     settings: AppSettings,
     batch_worker: Option<BatchWorker>,
+    pending_single: Option<(usize, Option<StripMode>)>,
+    repaint_ctx: Option<egui::Context>,
     active_tab: DetailTab,
     split_pos: f32,
     preview_cache: Option<PreviewCache>,
@@ -114,33 +116,33 @@ impl Default for ExifCleanerApp {
             .target_size_kb
             .map(|v| v.to_string())
             .unwrap_or_default();
-        let (max_edge_text, percent_text, exact_w_text, exact_h_text) = match settings.image_ops.resize
-        {
-            ResizeMode::MaxLongEdge { max_px } => (
-                max_px.to_string(),
-                "50".to_string(),
-                "1920".to_string(),
-                "1080".to_string(),
-            ),
-            ResizeMode::Percent { percent } => (
-                "2048".to_string(),
-                format!("{percent:.0}"),
-                "1920".to_string(),
-                "1080".to_string(),
-            ),
-            ResizeMode::Exact { width, height, .. } => (
-                "2048".to_string(),
-                "50".to_string(),
-                width.to_string(),
-                height.to_string(),
-            ),
-            ResizeMode::None => (
-                "2048".to_string(),
-                "50".to_string(),
-                "1920".to_string(),
-                "1080".to_string(),
-            ),
-        };
+        let (max_edge_text, percent_text, exact_w_text, exact_h_text) =
+            match settings.image_ops.resize {
+                ResizeMode::MaxLongEdge { max_px } => (
+                    max_px.to_string(),
+                    "50".to_string(),
+                    "1920".to_string(),
+                    "1080".to_string(),
+                ),
+                ResizeMode::Percent { percent } => (
+                    "2048".to_string(),
+                    format!("{percent:.0}"),
+                    "1920".to_string(),
+                    "1080".to_string(),
+                ),
+                ResizeMode::Exact { width, height, .. } => (
+                    "2048".to_string(),
+                    "50".to_string(),
+                    width.to_string(),
+                    height.to_string(),
+                ),
+                ResizeMode::None => (
+                    "2048".to_string(),
+                    "50".to_string(),
+                    "1920".to_string(),
+                    "1080".to_string(),
+                ),
+            };
 
         Self {
             entries: Vec::new(),
@@ -148,6 +150,8 @@ impl Default for ExifCleanerApp {
             global_message: None,
             settings,
             batch_worker: None,
+            pending_single: None,
+            repaint_ctx: None,
             active_tab: DetailTab::Privacy,
             split_pos: 0.5,
             preview_cache: None,
@@ -165,6 +169,8 @@ impl eframe::App for ExifCleanerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
+        self.repaint_ctx = Some(ctx.clone());
+        self.start_pending_single(&ctx);
         self.poll_batch_events(&ctx);
 
         let is_busy = self.batch_worker.is_some();
@@ -312,47 +318,37 @@ impl ExifCleanerApp {
         }
     }
 
+    /// Tek dosya işlemini kuyruğa alır; UI dizisini bloke etmemek için
+    /// `update()` içinde arka plan işçisiyle başlatılır.
     fn clean_single_entry(&mut self, index: usize, override_mode: Option<StripMode>) {
         if self.batch_worker.is_some() {
             return;
         }
-        let Some(entry) = self.entries.get_mut(index) else {
+        self.pending_single = Some((index, override_mode));
+        if let Some(ctx) = &self.repaint_ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    fn start_pending_single(&mut self, ctx: &egui::Context) {
+        let Some((index, override_mode)) = self.pending_single.take() else {
+            return;
+        };
+        if self.batch_worker.is_some() {
+            return;
+        }
+        let Some(entry) = self.entries.get(index) else {
             return;
         };
         if matches!(entry.status, EntryStatus::ReadOnly(_)) {
             return;
         }
-
         let mut options = self.settings.to_process_options();
         if let Some(mode) = override_mode {
             options.strip_mode = mode;
         }
-
-        match pipeline::process_file(&entry.metadata.file_path, &options) {
-            Ok((output_path, report)) => {
-                let prefix = if report.used_lossless_path {
-                    "✓ Kayıpsız: "
-                } else {
-                    "✓ İşlendi: "
-                };
-                let savings = format_savings_summary(&report);
-                let warn_suffix = report
-                    .warning
-                    .as_deref()
-                    .map(|w| format!(" · ⚠ {w}"))
-                    .unwrap_or_default();
-                self.global_message = Some(format!(
-                    "{prefix}{} ({savings}, {} ms){warn_suffix}",
-                    output_path.display(),
-                    report.duration_ms
-                ));
-                entry.status = EntryStatus::Cleaned(output_path, report);
-            }
-            Err(err) => {
-                self.global_message = Some(format!("Hata: {err}"));
-                entry.status = EntryStatus::Error(err);
-            }
-        }
+        let jobs = vec![(index, entry.metadata.file_path.clone())];
+        self.spawn_worker(ctx, jobs, options, (0, 0, 0));
     }
 
     fn start_batch_processing(&mut self, ctx: &egui::Context) {
@@ -388,8 +384,24 @@ impl ExifCleanerApp {
             return;
         }
 
-        let total = jobs.len();
         let options = self.settings.to_process_options();
+        self.spawn_worker(
+            ctx,
+            jobs,
+            options,
+            (skipped_raw, skipped_unsupported, skipped_cleaned),
+        );
+    }
+
+    fn spawn_worker(
+        &mut self,
+        ctx: &egui::Context,
+        jobs: Vec<(usize, PathBuf)>,
+        options: ProcessOptions,
+        skipped: (usize, usize, usize),
+    ) {
+        let (skipped_raw, skipped_unsupported, skipped_cleaned) = skipped;
+        let total = jobs.len();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -503,10 +515,7 @@ impl ExifCleanerApp {
     }
 
     fn ensure_preview_loaded(&mut self, ctx: &egui::Context, path: &Path) {
-        let needs_load = self
-            .preview_cache
-            .as_ref()
-            .is_none_or(|c| c.path != path);
+        let needs_load = self.preview_cache.as_ref().is_none_or(|c| c.path != path);
 
         if needs_load {
             self.preview_cache = None;
@@ -637,77 +646,77 @@ impl ExifCleanerApp {
         let presets = default_presets();
         let active_preset_name = presets
             .iter()
-            .find(|p| p.strip_mode == self.settings.strip_mode && p.image_ops == self.settings.image_ops)
+            .find(|p| {
+                p.strip_mode == self.settings.strip_mode && p.image_ops == self.settings.image_ops
+            })
             .map(|p| p.name.as_str())
             .unwrap_or("Özel");
 
-        egui::Panel::top("toolbar")
-            .exact_size(44.0)
-            .show(ui, |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_space(4.0);
-                    if ui
-                        .add_enabled(!is_busy, egui::Button::new("Dosya Ekle"))
-                        .clicked()
-                    {
-                        self.open_file_dialog();
-                    }
+        egui::Panel::top("toolbar").exact_size(44.0).show(ui, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled(!is_busy, egui::Button::new("Dosya Ekle"))
+                    .clicked()
+                {
+                    self.open_file_dialog();
+                }
 
-                    ui.add_space(6.0);
-                    let mut chosen_preset: Option<(StripMode, ImageTransformOptions)> = None;
-                    egui::ComboBox::from_id_salt("preset_combo")
-                        .selected_text(format!("Profil: {active_preset_name}"))
-                        .width(205.0)
-                        .show_ui(ui, |ui| {
-                            for preset in &presets {
-                                let selected = preset.strip_mode == self.settings.strip_mode
-                                    && preset.image_ops == self.settings.image_ops;
-                                if ui
-                                    .selectable_label(selected, &preset.name)
-                                    .on_hover_text(&preset.description)
-                                    .clicked()
-                                {
-                                    chosen_preset = Some((preset.strip_mode, preset.image_ops.clone()));
-                                }
-                            }
-                        });
-                    if let Some((mode, ops)) = chosen_preset
-                        && !is_busy
-                    {
-                        self.settings.strip_mode = mode;
-                        self.settings.image_ops = ops;
-                        self.sync_text_fields_from_settings();
-                        self.persist_settings();
-                    }
-
-                    if ui
-                        .add_enabled(!is_busy, egui::Button::new("Listeyi Temizle"))
-                        .clicked()
-                    {
-                        self.entries.clear();
-                        self.selected_index = None;
-                        self.preview_cache = None;
-                        self.global_message = None;
-                    }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(4.0);
-                        if let Some(worker) = &self.batch_worker {
-                            if ui.button("Durdur").clicked() {
-                                worker.cancel.store(true, Ordering::Relaxed);
-                            }
-                        } else {
-                            let enabled = self.has_cleanable_entries();
+                ui.add_space(6.0);
+                let mut chosen_preset: Option<(StripMode, ImageTransformOptions)> = None;
+                egui::ComboBox::from_id_salt("preset_combo")
+                    .selected_text(format!("Profil: {active_preset_name}"))
+                    .width(205.0)
+                    .show_ui(ui, |ui| {
+                        for preset in &presets {
+                            let selected = preset.strip_mode == self.settings.strip_mode
+                                && preset.image_ops == self.settings.image_ops;
                             if ui
-                                .add_enabled(enabled, egui::Button::new("Tümünü Uygula"))
+                                .selectable_label(selected, &preset.name)
+                                .on_hover_text(&preset.description)
                                 .clicked()
                             {
-                                self.start_batch_processing(&ctx);
+                                chosen_preset = Some((preset.strip_mode, preset.image_ops.clone()));
                             }
                         }
                     });
+                if let Some((mode, ops)) = chosen_preset
+                    && !is_busy
+                {
+                    self.settings.strip_mode = mode;
+                    self.settings.image_ops = ops;
+                    self.sync_text_fields_from_settings();
+                    self.persist_settings();
+                }
+
+                if ui
+                    .add_enabled(!is_busy, egui::Button::new("Listeyi Temizle"))
+                    .clicked()
+                {
+                    self.entries.clear();
+                    self.selected_index = None;
+                    self.preview_cache = None;
+                    self.global_message = None;
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    if let Some(worker) = &self.batch_worker {
+                        if ui.button("Durdur").clicked() {
+                            worker.cancel.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        let enabled = self.has_cleanable_entries();
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Tümünü Uygula"))
+                            .clicked()
+                        {
+                            self.start_batch_processing(&ctx);
+                        }
+                    }
                 });
             });
+        });
     }
 
     fn render_status_bar(&self, ui: &mut egui::Ui) {
@@ -787,16 +796,13 @@ impl ExifCleanerApp {
                                     ui.horizontal(|ui| {
                                         if has_gps {
                                             ui.label(
-                                                RichText::new("●")
-                                                    .size(11.0)
-                                                    .color(AMBER_COLOR),
+                                                RichText::new("●").size(11.0).color(AMBER_COLOR),
                                             )
                                             .on_hover_text("GPS verisi içeriyor");
                                         }
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&entry.metadata.file_name)
-                                                    .strong(),
+                                                RichText::new(&entry.metadata.file_name).strong(),
                                             )
                                             .truncate(),
                                         );
@@ -835,9 +841,7 @@ impl ExifCleanerApp {
                                         }
                                         EntryStatus::Error(_) => {
                                             ui.label(
-                                                RichText::new("Hata")
-                                                    .size(11.0)
-                                                    .color(RED_COLOR),
+                                                RichText::new("Hata").size(11.0).color(RED_COLOR),
                                             );
                                         }
                                     }
@@ -891,11 +895,13 @@ impl ExifCleanerApp {
                     }
 
                     let painter = ui.painter();
-                    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    let full_uv =
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     painter.image(cache.after_tex.id(), rect, full_uv, Color32::WHITE);
 
                     let split_x = rect.left() + rect.width() * self.split_pos;
-                    let left_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split_x, rect.bottom()));
+                    let left_rect =
+                        egui::Rect::from_min_max(rect.min, egui::pos2(split_x, rect.bottom()));
                     let left_uv = egui::Rect::from_min_max(
                         egui::pos2(0.0, 0.0),
                         egui::pos2(self.split_pos, 1.0),
@@ -903,14 +909,13 @@ impl ExifCleanerApp {
                     painter.image(cache.before_tex.id(), left_rect, left_uv, Color32::WHITE);
 
                     painter.line_segment(
-                        [egui::pos2(split_x, rect.top()), egui::pos2(split_x, rect.bottom())],
+                        [
+                            egui::pos2(split_x, rect.top()),
+                            egui::pos2(split_x, rect.bottom()),
+                        ],
                         Stroke::new(2.0, ACCENT_COLOR),
                     );
-                    painter.circle_filled(
-                        egui::pos2(split_x, rect.center().y),
-                        6.0,
-                        ACCENT_COLOR,
-                    );
+                    painter.circle_filled(egui::pos2(split_x, rect.center().y), 6.0, ACCENT_COLOR);
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new("Önce  ◀  sürükleyin  ▶  Sonra (önizleme maks 960px)")
@@ -921,7 +926,12 @@ impl ExifCleanerApp {
             });
     }
 
-    fn render_privacy_tab(&mut self, ui: &mut egui::Ui, meta: &PhotoMetadata, status: &EntryStatus) {
+    fn render_privacy_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        meta: &PhotoMetadata,
+        status: &EntryStatus,
+    ) {
         let is_busy = self.batch_worker.is_some();
         let mut settings_changed = false;
 
@@ -944,7 +954,11 @@ impl ExifCleanerApp {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Çıktı Klasörü:").size(12.0).color(MUTED_COLOR));
+                        ui.label(
+                            RichText::new("Çıktı Klasörü:")
+                                .size(12.0)
+                                .color(MUTED_COLOR),
+                        );
                         let folder_label = self
                             .settings
                             .output_dir
@@ -955,7 +969,8 @@ impl ExifCleanerApp {
                         if ui.small_button("Seç").clicked() {
                             self.pick_output_folder();
                         }
-                        if self.settings.output_dir.is_some() && ui.small_button("Sıfırla").clicked()
+                        if self.settings.output_dir.is_some()
+                            && ui.small_button("Sıfırla").clicked()
                         {
                             self.settings.output_dir = None;
                             settings_changed = true;
@@ -975,7 +990,11 @@ impl ExifCleanerApp {
                             &meta.file_name,
                             &self.settings.name_template,
                         );
-                        ui.label(RichText::new(format!("→ {preview}")).size(11.0).color(MUTED_COLOR));
+                        ui.label(
+                            RichText::new(format!("→ {preview}"))
+                                .size(11.0)
+                                .color(MUTED_COLOR),
+                        );
                     });
                 });
             });
@@ -1290,7 +1309,9 @@ impl ExifCleanerApp {
                             adj.rotation = adj.rotation.rotate_right();
                             changed = true;
                         }
-                        changed |= ui.checkbox(&mut adj.flip_horizontal, "Yatay Çevir").changed();
+                        changed |= ui
+                            .checkbox(&mut adj.flip_horizontal, "Yatay Çevir")
+                            .changed();
                         changed |= ui.checkbox(&mut adj.flip_vertical, "Dikey Çevir").changed();
                     });
 
@@ -1299,7 +1320,8 @@ impl ExifCleanerApp {
                         ui.label(RichText::new("Kırpma:").size(12.0).color(MUTED_COLOR));
                         for aspect in CropAspect::all_variants() {
                             let selected = adj.crop_aspect == aspect;
-                            if ui.selectable_label(selected, aspect.label()).clicked() && !selected {
+                            if ui.selectable_label(selected, aspect.label()).clicked() && !selected
+                            {
                                 adj.crop_aspect = aspect;
                                 changed = true;
                             }
@@ -1362,11 +1384,15 @@ impl ExifCleanerApp {
                 ui.add_enabled_ui(!is_busy, |ui| {
                     if ai_compiled {
                         let ai = &mut self.settings.image_ops.ai;
-                        changed |= ui.checkbox(&mut ai.enabled, "AI İyileştirmeyi Etkinleştir").changed();
+                        changed |= ui
+                            .checkbox(&mut ai.enabled, "AI İyileştirmeyi Etkinleştir")
+                            .changed();
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Karo (Tile):").size(12.0).color(MUTED_COLOR));
                             for size in [256u32, 512u32] {
-                                if ui.selectable_label(ai.tile_size == size, format!("{size}px")).clicked()
+                                if ui
+                                    .selectable_label(ai.tile_size == size, format!("{size}px"))
+                                    .clicked()
                                     && ai.tile_size != size
                                 {
                                     ai.tile_size = size;
@@ -1376,7 +1402,9 @@ impl ExifCleanerApp {
                             ui.add_space(8.0);
                             ui.label(RichText::new("Ölçek:").size(12.0).color(MUTED_COLOR));
                             for scale in [1u32, 4u32] {
-                                if ui.selectable_label(ai.scale_factor == scale, format!("{scale}×")).clicked()
+                                if ui
+                                    .selectable_label(ai.scale_factor == scale, format!("{scale}×"))
+                                    .clicked()
                                     && ai.scale_factor != scale
                                 {
                                     ai.scale_factor = scale;
@@ -1406,7 +1434,11 @@ impl ExifCleanerApp {
 
                         ui.horizontal_wrapped(|ui| {
                             let badge = if ai_compiled { "●" } else { "○" };
-                            let badge_color = if ai_compiled { GREEN_COLOR } else { MUTED_COLOR };
+                            let badge_color = if ai_compiled {
+                                GREEN_COLOR
+                            } else {
+                                MUTED_COLOR
+                            };
                             ui.label(RichText::new(badge).color(badge_color));
                             if ui
                                 .selectable_label(
@@ -1460,13 +1492,9 @@ impl ExifCleanerApp {
                                 ui.add_space(4.0);
                                 for model in &installed {
                                     ui.horizontal(|ui| {
-                                        let is_selected = self
-                                            .settings
-                                            .image_ops
-                                            .ai
-                                            .custom_model_path
-                                            .as_deref()
-                                            == Some(model.path.as_path());
+                                        let is_selected =
+                                            self.settings.image_ops.ai.custom_model_path.as_deref()
+                                                == Some(model.path.as_path());
                                         if ui
                                             .selectable_label(
                                                 is_selected,
@@ -1613,7 +1641,11 @@ impl ExifCleanerApp {
                         }
                     });
                     if let Some(warning) = &report.warning {
-                        ui.label(RichText::new(format!("⚠ {warning}")).size(12.0).color(AMBER_COLOR));
+                        ui.label(
+                            RichText::new(format!("⚠ {warning}"))
+                                .size(12.0)
+                                .color(AMBER_COLOR),
+                        );
                     }
                 }
                 EntryStatus::Error(err) => {

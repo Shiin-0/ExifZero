@@ -13,7 +13,7 @@ use image::{DynamicImage, GenericImageView};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const DEFAULT_DESKTOP_MAX_OUTPUT_PIXELS: u64 = 64_000_000;
+pub const DEFAULT_DESKTOP_MAX_OUTPUT_PIXELS: u64 = 36_000_000;
 pub const DEFAULT_MOBILE_MAX_OUTPUT_PIXELS: u64 = 36_000_000;
 pub const DEFAULT_TILE_OVERLAP: u32 = 16;
 
@@ -97,8 +97,9 @@ pub fn default_model_catalog() -> Vec<AiModelSpec> {
         AiModelSpec {
             id: "zero_dce_pp".to_string(),
             name: "Zero-DCE++".to_string(),
-            description: "Çok küçük (105 KB), karanlık fotoğrafları doğal biçimde aydınlatan 1× model."
-                .to_string(),
+            description:
+                "Çok küçük (105 KB), karanlık fotoğrafları doğal biçimde aydınlatan 1× model."
+                    .to_string(),
             task: AiTask::LowLight,
             scale_factor: 1,
             approx_size_mb: 0.10,
@@ -125,11 +126,13 @@ pub fn default_model_catalog() -> Vec<AiModelSpec> {
 /// AI Edition derlemesinde (`--features ai`) gömülü 3 modelin baytlarını
 /// yerel önbellek dizinine (`target_dir`) çıkarır ve `.onnx` dosya yolunu döndürür.
 #[cfg(feature = "ai")]
-pub fn ensure_embedded_model_extracted(model_id: &str, target_dir: &Path) -> Result<PathBuf, String> {
+pub fn ensure_embedded_model_extracted(
+    model_id: &str,
+    target_dir: &Path,
+) -> Result<PathBuf, String> {
     const CLEAR_REALITY_BYTES: &[u8] =
         include_bytes!("../models/4x-ClearRealityV1-fp32-opset17.onnx");
-    const REALESR_GENERAL_BYTES: &[u8] =
-        include_bytes!("../models/realesr-general-wdn-x4v3.onnx");
+    const REALESR_GENERAL_BYTES: &[u8] = include_bytes!("../models/realesr-general-wdn-x4v3.onnx");
     const ZERO_DCE_ONNX_BYTES: &[u8] = include_bytes!("../models/zero_dce.onnx");
     const ZERO_DCE_DATA_BYTES: &[u8] = include_bytes!("../models/zero_dce.onnx.data");
 
@@ -141,18 +144,14 @@ pub fn ensure_embedded_model_extracted(model_id: &str, target_dir: &Path) -> Res
     })?;
 
     match model_id {
-        "clear_reality_v1_4x" => {
-            write_if_missing_or_wrong_size(
-                &target_dir.join("4x-ClearRealityV1-fp32-opset17.onnx"),
-                CLEAR_REALITY_BYTES,
-            )
-        }
-        "realesr_general_x4v3" => {
-            write_if_missing_or_wrong_size(
-                &target_dir.join("realesr-general-wdn-x4v3.onnx"),
-                REALESR_GENERAL_BYTES,
-            )
-        }
+        "clear_reality_v1_4x" => write_if_missing_or_wrong_size(
+            &target_dir.join("4x-ClearRealityV1-fp32-opset17.onnx"),
+            CLEAR_REALITY_BYTES,
+        ),
+        "realesr_general_x4v3" => write_if_missing_or_wrong_size(
+            &target_dir.join("realesr-general-wdn-x4v3.onnx"),
+            REALESR_GENERAL_BYTES,
+        ),
         "zero_dce_pp" => {
             write_if_missing_or_wrong_size(
                 &target_dir.join("zero_dce.onnx.data"),
@@ -178,7 +177,10 @@ fn write_if_missing_or_wrong_size(path: &Path, data: &[u8]) -> Result<PathBuf, S
 
 /// Standart derlemede gömülü model bulunmaz.
 #[cfg(not(feature = "ai"))]
-pub fn ensure_embedded_model_extracted(_model_id: &str, _target_dir: &Path) -> Result<PathBuf, String> {
+pub fn ensure_embedded_model_extracted(
+    _model_id: &str,
+    _target_dir: &Path,
+) -> Result<PathBuf, String> {
     Err(
         "Bu sürüm ultra hafif Standart sürümdür (gömülü AI modeli yok). \
          AI iyileştirme için AI Edition kullanın."
@@ -265,8 +267,12 @@ pub fn import_local_model(
         return Err("Yalnızca .onnx uzantılı model dosyaları içe aktarılabilir.".to_string());
     }
 
-    fs::create_dir_all(dst_dir)
-        .map_err(|err| format!("Model klasörü oluşturulamadı ({}): {err}", dst_dir.display()))?;
+    fs::create_dir_all(dst_dir).map_err(|err| {
+        format!(
+            "Model klasörü oluşturulamadı ({}): {err}",
+            dst_dir.display()
+        )
+    })?;
 
     let raw_name = custom_name
         .map(str::to_string)
@@ -274,7 +280,12 @@ pub fn import_local_model(
         .ok_or_else(|| "Model dosya adı belirlenemedi.".to_string())?;
     let safe_name = raw_name
         .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+        })
         .collect::<String>();
     let final_name = if safe_name.to_ascii_lowercase().ends_with(".onnx") {
         safe_name
@@ -494,7 +505,10 @@ mod tests {
         assert_eq!(catalog[1].scale_factor, 1);
         assert_eq!(catalog[2].id, "realesr_general_x4v3");
         for spec in &catalog {
-            let sha = spec.sha256.as_deref().expect("embedded model must have SHA-256");
+            let sha = spec
+                .sha256
+                .as_deref()
+                .expect("embedded model must have SHA-256");
             assert_eq!(sha.len(), 64);
         }
     }

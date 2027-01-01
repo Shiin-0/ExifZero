@@ -36,8 +36,13 @@ pub fn enhance_image_with_model(
         .with_name("ExifZero")
         .build()
         .map_err(|err| format!("ONNX ortamı başlatılamadı: {err}"))?;
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).max(1))
+        .unwrap_or(2);
     let mut session = Session::builder(&env)
         .map_err(|err| format!("ONNX oturumu başlatılamadı: {err}"))?
+        .with_intra_threads(threads)
+        .map_err(|err| format!("ONNX iş parçacığı ayarlanamadı: {err}"))?
         .commit_from_file(model_path)
         .map_err(|err| format!("ONNX modeli yüklenemedi ({}): {err}", model_path.display()))?;
 
@@ -118,9 +123,7 @@ pub fn enhance_image_with_model(
     _overlap: u32,
     _max_output_pixels: u64,
 ) -> Result<DynamicImage, String> {
-    Err(
-        "Bu sürüm ultra hafif Standart sürümdür (AI kapalı). \
+    Err("Bu sürüm ultra hafif Standart sürümdür (AI kapalı). \
          AI iyileştirme için AI Edition (--features ai) derlemesini kullanın."
-            .to_string(),
-    )
+        .to_string())
 }

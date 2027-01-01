@@ -107,7 +107,11 @@ pub fn normalize_orientation_to_one(exif_bytes: &[u8]) -> Result<Vec<u8>, Filter
     let count = read_u16(tiff, start, endian)? as usize;
 
     let mut out = exif_bytes.to_vec();
-    let prefix_len = if has_prefix { EXIF_HEADER_PREFIX.len() } else { 0 };
+    let prefix_len = if has_prefix {
+        EXIF_HEADER_PREFIX.len()
+    } else {
+        0
+    };
     let one_bytes = match endian {
         Endian::Little => 1u16.to_le_bytes(),
         Endian::Big => 1u16.to_be_bytes(),
@@ -136,7 +140,10 @@ pub fn normalize_orientation_to_one(exif_bytes: &[u8]) -> Result<Vec<u8>, Filter
 ///
 /// Başarılı olursa `(filtrelenmiş_baytlar, değişiklik_yapıldı_mı)` döner.
 /// `StripMode::All` için boş vektör döner (çağıran taraf bloğu tamamen kaldırır).
-pub fn filter_exif_payload(exif_bytes: &[u8], mode: StripMode) -> Result<(Vec<u8>, bool), FilterError> {
+pub fn filter_exif_payload(
+    exif_bytes: &[u8],
+    mode: StripMode,
+) -> Result<(Vec<u8>, bool), FilterError> {
     if mode == StripMode::All {
         return Ok((Vec::new(), !exif_bytes.is_empty()));
     }
@@ -216,7 +223,12 @@ pub fn filter_exif_payload(exif_bytes: &[u8], mode: StripMode) -> Result<(Vec<u8
         return Ok((Vec::new(), true));
     }
 
-    let built_tiff = write_tiff(endian, &rebuilt_ifd0, rebuilt_exif.as_deref(), rebuilt_ifd1.as_deref())?;
+    let built_tiff = write_tiff(
+        endian,
+        &rebuilt_ifd0,
+        rebuilt_exif.as_deref(),
+        rebuilt_ifd1.as_deref(),
+    )?;
     let mut out = Vec::with_capacity(built_tiff.len() + if has_prefix { 6 } else { 0 });
     if has_prefix {
         out.extend_from_slice(EXIF_HEADER_PREFIX);
@@ -255,22 +267,34 @@ struct ParsedEntry {
 
 fn parse_tiff_header(tiff: &[u8]) -> Result<(Endian, u32), FilterError> {
     if tiff.len() < 8 {
-        return Err(FilterError::InvalidExif("EXIF/TIFF başlığı çok kısa.".to_string()));
+        return Err(FilterError::InvalidExif(
+            "EXIF/TIFF başlığı çok kısa.".to_string(),
+        ));
     }
     let endian = match &tiff[0..2] {
         b"II" => Endian::Little,
         b"MM" => Endian::Big,
-        _ => return Err(FilterError::InvalidExif("Bilinmeyen TIFF byte sırası.".to_string())),
+        _ => {
+            return Err(FilterError::InvalidExif(
+                "Bilinmeyen TIFF byte sırası.".to_string(),
+            ));
+        }
     };
     let magic = read_u16(tiff, 2, endian)?;
     if magic != 0x002A {
-        return Err(FilterError::InvalidExif("Geçersiz TIFF magic değeri.".to_string()));
+        return Err(FilterError::InvalidExif(
+            "Geçersiz TIFF magic değeri.".to_string(),
+        ));
     }
     let ifd0_offset = read_u32(tiff, 4, endian)?;
     Ok((endian, ifd0_offset))
 }
 
-fn parse_ifd(tiff: &[u8], offset: u32, endian: Endian) -> Result<(Vec<ParsedEntry>, u32), FilterError> {
+fn parse_ifd(
+    tiff: &[u8],
+    offset: u32,
+    endian: Endian,
+) -> Result<(Vec<ParsedEntry>, u32), FilterError> {
     let start = usize::try_from(offset)
         .map_err(|_| FilterError::InvalidExif("IFD offset aralık dışı.".to_string()))?;
     let count = read_u16(tiff, start, endian)? as usize;
@@ -285,7 +309,9 @@ fn parse_ifd(tiff: &[u8], offset: u32, endian: Endian) -> Result<(Vec<ParsedEntr
             .checked_add(12)
             .ok_or_else(|| FilterError::InvalidExif("IFD girişi taşması.".to_string()))?;
         if entry_end > tiff.len() {
-            return Err(FilterError::InvalidExif("IFD girişi dosya sınırını aşıyor.".to_string()));
+            return Err(FilterError::InvalidExif(
+                "IFD girişi dosya sınırını aşıyor.".to_string(),
+            ));
         }
 
         let tag = read_u16(tiff, cursor, endian)?;
@@ -304,13 +330,16 @@ fn parse_ifd(tiff: &[u8], offset: u32, endian: Endian) -> Result<(Vec<ParsedEntr
         let value_bytes = if byte_len <= 4 {
             raw_field.to_vec()
         } else {
-            let data_off = usize::try_from(read_u32(tiff, cursor + 8, endian)?)
-                .map_err(|_| FilterError::InvalidExif("EXIF veri offset aralık dışı.".to_string()))?;
+            let data_off = usize::try_from(read_u32(tiff, cursor + 8, endian)?).map_err(|_| {
+                FilterError::InvalidExif("EXIF veri offset aralık dışı.".to_string())
+            })?;
             let data_end = data_off
                 .checked_add(byte_len)
                 .ok_or_else(|| FilterError::InvalidExif("EXIF veri sonu taşması.".to_string()))?;
             if data_end > tiff.len() {
-                return Err(FilterError::InvalidExif("EXIF veri dilimi dosya sınırını aşıyor.".to_string()));
+                return Err(FilterError::InvalidExif(
+                    "EXIF veri dilimi dosya sınırını aşıyor.".to_string(),
+                ));
             }
             tiff[data_off..data_end].to_vec()
         };
@@ -375,7 +404,10 @@ fn filter_ifd(
 }
 
 fn find_pointer(entries: &[ParsedEntry], tag: u16) -> Option<u32> {
-    entries.iter().find(|e| e.tag == tag).and_then(|e| e.raw_u32)
+    entries
+        .iter()
+        .find(|e| e.tag == tag)
+        .and_then(|e| e.raw_u32)
 }
 
 fn remove_tag(entries: &mut Vec<ParsedEntry>, tag: u16) {
@@ -383,7 +415,10 @@ fn remove_tag(entries: &mut Vec<ParsedEntry>, tag: u16) {
 }
 
 fn set_interop(entries: &mut [ParsedEntry], children: Vec<ParsedEntry>) {
-    if let Some(entry) = entries.iter_mut().find(|e| e.tag == TAG_INTEROP_IFD_POINTER) {
+    if let Some(entry) = entries
+        .iter_mut()
+        .find(|e| e.tag == TAG_INTEROP_IFD_POINTER)
+    {
         entry.interop_children = Some(children);
     }
 }
@@ -417,8 +452,9 @@ fn write_tiff(
 
     // ExifIFD
     if let (Some(ptr_pos), Some(exif_entries)) = (exif_ptr_patch, exif_ifd) {
-        let exif_offset = u32::try_from(out.len())
-            .map_err(|_| FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string()))?;
+        let exif_offset = u32::try_from(out.len()).map_err(|_| {
+            FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string())
+        })?;
         patch_u32(&mut out, ptr_pos, exif_offset, endian);
 
         let (exif_base, _exif_next_patch) = write_ifd_skeleton(&mut out, exif_entries, endian)?;
@@ -449,8 +485,9 @@ fn write_tiff(
 
     // IFD1 (thumbnail)
     if let Some(ifd1_entries) = ifd1 {
-        let ifd1_offset = u32::try_from(out.len())
-            .map_err(|_| FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string()))?;
+        let ifd1_offset = u32::try_from(out.len()).map_err(|_| {
+            FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string())
+        })?;
         patch_u32(&mut out, ifd0_next_patch, ifd1_offset, endian);
         let (ifd1_base, _) = write_ifd_skeleton(&mut out, ifd1_entries, endian)?;
         for (idx, entry) in ifd1_entries.iter().enumerate() {
@@ -499,8 +536,9 @@ fn write_entry_value(
     if out.len() % 2 == 1 {
         out.push(0);
     }
-    let data_offset = u32::try_from(out.len())
-        .map_err(|_| FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string()))?;
+    let data_offset = u32::try_from(out.len()).map_err(|_| {
+        FilterError::InvalidExif("TIFF çıktı boyutu u32 sınırını aştı.".to_string())
+    })?;
     patch_u32(out, entry_val_pos, data_offset, endian);
     out.extend_from_slice(&entry.value_bytes);
     Ok(())
@@ -521,7 +559,9 @@ fn read_u16(data: &[u8], offset: usize, endian: Endian) -> Result<u16, FilterErr
         .checked_add(2)
         .ok_or_else(|| FilterError::InvalidExif("u16 offset taşması.".to_string()))?;
     if end > data.len() {
-        return Err(FilterError::InvalidExif("Beklenmeyen EXIF sonu (u16).".to_string()));
+        return Err(FilterError::InvalidExif(
+            "Beklenmeyen EXIF sonu (u16).".to_string(),
+        ));
     }
     let bytes = [data[offset], data[offset + 1]];
     Ok(match endian {
@@ -535,7 +575,9 @@ fn read_u32(data: &[u8], offset: usize, endian: Endian) -> Result<u32, FilterErr
         .checked_add(4)
         .ok_or_else(|| FilterError::InvalidExif("u32 offset taşması.".to_string()))?;
     if end > data.len() {
-        return Err(FilterError::InvalidExif("Beklenmeyen EXIF sonu (u32).".to_string()));
+        return Err(FilterError::InvalidExif(
+            "Beklenmeyen EXIF sonu (u32).".to_string(),
+        ));
     }
     let bytes = [
         data[offset],
@@ -629,7 +671,13 @@ mod tests {
         );
         let date = b"2026:12:31 12:00:00\0";
         let serial = b"SN99887766\0";
-        push_entry(&mut tiff, TAG_DATE_TIME_ORIGINAL, 2, date.len() as u32, [0; 4]);
+        push_entry(
+            &mut tiff,
+            TAG_DATE_TIME_ORIGINAL,
+            2,
+            date.len() as u32,
+            [0; 4],
+        );
         push_entry(&mut tiff, 0xA431, 2, serial.len() as u32, [0; 4]); // BodySerialNumber
         push_u32(&mut tiff, 0, endian);
 
@@ -660,9 +708,13 @@ mod tests {
 
     #[test]
     fn has_gps_in_xmp_detects_markers_case_insensitively() {
-        assert!(has_gps_in_xmp_bytes(br#"<rdf:Description exif:GPSLatitude="41,0N"/>"#));
+        assert!(has_gps_in_xmp_bytes(
+            br#"<rdf:Description exif:GPSLatitude="41,0N"/>"#
+        ));
         assert!(has_gps_in_xmp_bytes(b"some header gpslongitude=28.9"));
-        assert!(!has_gps_in_xmp_bytes(br#"<rdf:Description dc:creator="Alice"/>"#));
+        assert!(!has_gps_in_xmp_bytes(
+            br#"<rdf:Description dc:creator="Alice"/>"#
+        ));
     }
 
     #[test]

@@ -239,7 +239,12 @@ pub fn encode_image(
             let mut out = Vec::new();
             let encoder = PngEncoder::new(&mut out);
             encoder
-                .write_image(rgba.as_raw(), rgba.width(), rgba.height(), ColorType::Rgba8.into())
+                .write_image(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                    ColorType::Rgba8.into(),
+                )
                 .map_err(|err| format!("PNG encode hatası: {err}"))?;
             Ok((out, false))
         }
@@ -248,7 +253,12 @@ pub fn encode_image(
             let mut out = Vec::new();
             let encoder = WebPEncoder::new_lossless(&mut out);
             encoder
-                .encode(rgba.as_raw(), rgba.width(), rgba.height(), ColorType::Rgba8.into())
+                .encode(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                    ColorType::Rgba8.into(),
+                )
                 .map_err(|err| format!("WebP (kayıpsız) encode hatası: {err}"))?;
             Ok((out, false))
         }
@@ -265,7 +275,10 @@ fn encode_jpeg_quality(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-fn encode_jpeg_target_size(img: &DynamicImage, max_bytes: usize) -> Result<(Vec<u8>, bool), String> {
+fn encode_jpeg_target_size(
+    img: &DynamicImage,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
     let mut low = MIN_JPEG_QUALITY;
     let mut high = 95u8;
 
@@ -334,7 +347,12 @@ fn encode_png_fast(img: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut out = Cursor::new(Vec::new());
     let encoder = PngEncoder::new(&mut out);
     encoder
-        .write_image(rgba.as_raw(), rgba.width(), rgba.height(), ColorType::Rgba8.into())
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            ColorType::Rgba8.into(),
+        )
         .map_err(|err| format!("Önizleme PNG hatası: {err}"))?;
     Ok(out.into_inner())
 }
@@ -366,7 +384,8 @@ mod tests {
     #[test]
     fn resize_modes_preserve_aspect_and_bounds() {
         let img = sample_image(400, 200);
-        let r1 = resize_image(img.clone(), ResizeMode::MaxLongEdge { max_px: 100 }).expect("resize");
+        let r1 =
+            resize_image(img.clone(), ResizeMode::MaxLongEdge { max_px: 100 }).expect("resize");
         assert_eq!(r1.dimensions(), (100, 50));
 
         let r2 = resize_image(img.clone(), ResizeMode::Percent { percent: 50.0 }).expect("resize");
@@ -409,7 +428,8 @@ mod tests {
     #[test]
     fn jpeg_target_size_fits_or_reports_missed() {
         let noisy = sample_image(240, 240);
-        let (fitted, missed) = encode_image(&noisy, ImageFormat::Jpeg, 85, Some(50)).expect("encode");
+        let (fitted, missed) =
+            encode_image(&noisy, ImageFormat::Jpeg, 85, Some(50)).expect("encode");
         assert!(!missed);
         assert!(fitted.len() <= 50 * 1024);
 

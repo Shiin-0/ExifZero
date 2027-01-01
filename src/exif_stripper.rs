@@ -51,10 +51,7 @@ pub fn is_strippable(path: &Path) -> bool {
 /// Verilen görsel baytlarından tüm metadata bloklarını bellek içinde kayıpsız temizler.
 ///
 /// Geriye dönük uyumluluk için `StripMode::All` kullanır.
-pub fn strip_metadata_bytes(
-    bytes: &[u8],
-    format: ImageFormat,
-) -> Result<(Vec<u8>, bool), String> {
+pub fn strip_metadata_bytes(bytes: &[u8], format: ImageFormat) -> Result<(Vec<u8>, bool), String> {
     strip_metadata_bytes_with_mode(bytes, format, StripMode::All)
 }
 
@@ -110,7 +107,10 @@ pub fn strip_metadata_with_options(
     })?;
 
     let message = if removed_metadata {
-        format!("Metadata temizlendi ve kaydedildi: {}", output_path.display())
+        format!(
+            "Metadata temizlendi ve kaydedildi: {}",
+            output_path.display()
+        )
     } else {
         format!(
             "Temizlenecek metadata bulunamadı; kopya kaydedildi: {}",
@@ -126,11 +126,7 @@ pub fn strip_metadata_with_options(
 }
 
 /// Şablona (`{name}`) ve isteğe bağlı özel çıktı klasörüne göre çakışma korumalı yol üretir.
-pub fn build_output_path(
-    input: &Path,
-    output_dir: Option<&Path>,
-    name_template: &str,
-) -> PathBuf {
+pub fn build_output_path(input: &Path, output_dir: Option<&Path>, name_template: &str) -> PathBuf {
     build_output_path_with_ext(input, output_dir, name_template, None)
 }
 
@@ -242,7 +238,12 @@ pub fn extract_icc_and_exif(
 
     match format {
         ImageFormat::Jpeg => Jpeg::from_bytes(bytes.to_vec().into())
-            .map(|jpeg| (jpeg.icc_profile().map(|b| b.to_vec()), jpeg.exif().map(|b| b.to_vec())))
+            .map(|jpeg| {
+                (
+                    jpeg.icc_profile().map(|b| b.to_vec()),
+                    jpeg.exif().map(|b| b.to_vec()),
+                )
+            })
             .unwrap_or((None, None)),
         ImageFormat::Png => Png::from_bytes(bytes.to_vec().into())
             .map(|png| {
@@ -252,7 +253,12 @@ pub fn extract_icc_and_exif(
             })
             .unwrap_or((None, None)),
         ImageFormat::WebP => WebP::from_bytes(bytes.to_vec().into())
-            .map(|webp| (webp.icc_profile().map(|b| b.to_vec()), webp.exif().map(|b| b.to_vec())))
+            .map(|webp| {
+                (
+                    webp.icc_profile().map(|b| b.to_vec()),
+                    webp.exif().map(|b| b.to_vec()),
+                )
+            })
             .unwrap_or((None, None)),
     }
 }
@@ -323,7 +329,12 @@ pub fn inject_icc_and_exif(
 /// Dosya adı şablonundan yol ayırıcı ve güvensiz karakterleri temizler.
 fn sanitize_file_stem(raw: &str) -> String {
     raw.chars()
-        .filter(|ch| !matches!(ch, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|ch| {
+            !matches!(
+                ch,
+                '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+        })
         .collect::<String>()
         .trim()
         .trim_matches('.')
@@ -377,10 +388,7 @@ fn strip_jpeg(bytes: Vec<u8>, mode: StripMode) -> Result<(Vec<u8>, bool), String
             }
             let before_segments = jpeg.segments().len();
             jpeg.segments_mut().retain(|seg| {
-                !matches!(
-                    seg.marker(),
-                    markers::APP1 | markers::APP13 | markers::COM
-                )
+                !matches!(seg.marker(), markers::APP1 | markers::APP13 | markers::COM)
             });
             removed |= jpeg.segments().len() != before_segments;
         }
@@ -427,10 +435,7 @@ fn strip_jpeg(bytes: Vec<u8>, mode: StripMode) -> Result<(Vec<u8>, bool), String
 
             let before_segments = jpeg.segments().len();
             jpeg.segments_mut().retain(|seg| {
-                !matches!(
-                    seg.marker(),
-                    markers::APP1 | markers::APP13 | markers::COM
-                )
+                !matches!(seg.marker(), markers::APP1 | markers::APP13 | markers::COM)
             });
             removed |= jpeg.segments().len() != before_segments;
 
@@ -672,7 +677,10 @@ mod tests {
         for name in [
             "a.jpg", "a.JPG", "a.jpeg", "a.JPEG", "a.png", "a.PNG", "a.webp", "a.WEBP",
         ] {
-            assert!(is_strippable(Path::new(name)), "expected strippable: {name}");
+            assert!(
+                is_strippable(Path::new(name)),
+                "expected strippable: {name}"
+            );
         }
 
         for name in [
@@ -737,7 +745,12 @@ mod tests {
         let mut png = Png::from_bytes(minimal_png_bytes().into()).expect("valid png");
         png.chunks_mut().insert(
             1,
-            PngChunk::new(*b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0exif:GPSLongitude=28.9".to_vec().into()),
+            PngChunk::new(
+                *b"iTXt",
+                b"XML:com.adobe.xmp\0\0\0\0\0exif:GPSLongitude=28.9"
+                    .to_vec()
+                    .into(),
+            ),
         );
         let mut raw = Vec::new();
         png.encoder().write_to(&mut raw).expect("encode png");
